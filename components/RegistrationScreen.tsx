@@ -5,7 +5,7 @@ import AppIcon from "@/components/AppIcon";
 import { t, type Locale, type Theme } from "@/lib/healthflow";
 import { createSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase/client";
 
-type Registration = { name: string; email: string; city: string; bio?: string; role?: string };
+type Registration = { name: string; email: string; city: string; bio?: string; role?: string; backendUserId?: string };
 
 export default function RegistrationScreen({ locale, theme, initialName, initialCity, onLocale, onTheme, onRegister, onContinueAsGuest, onAdminDemo }: {
   locale: Locale;
@@ -27,6 +27,41 @@ export default function RegistrationScreen({ locale, theme, initialName, initial
   const [busy, setBusy] = useState(false);
   const backendEnabled = isSupabaseConfigured();
 
+  async function requestPasswordReset() {
+    setAuthMessage("");
+    const cleanEmail = email.trim().toLocaleLowerCase();
+    if (!cleanEmail) {
+      setAuthMessage(locale === "kk" ? "Алдымен аккаунттың email мекенжайын енгіз." : locale === "ru" ? "Сначала введи email своего аккаунта." : "Enter your account email first.");
+      return;
+    }
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) {
+      setAuthMessage(locale === "kk" ? "Supabase қосылымы қолжетімсіз." : locale === "ru" ? "Подключение Supabase недоступно." : "Supabase is unavailable.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${window.location.origin}/auth/confirm?flow=recovery`,
+      });
+      if (error) throw error;
+      setAuthMessage(locale === "kk"
+        ? "Егер бұл email тіркелген болса, құпиясөзді ауыстыру сілтемесі жіберілді. Поштаңның кіріс және спам бумаларын тексер."
+        : locale === "ru"
+          ? "Если этот email зарегистрирован, ссылка для смены пароля отправлена. Проверь входящие и спам."
+          : "If this email is registered, a password reset link was sent. Check your inbox and spam folder.");
+    } catch (error) {
+      const detail = error instanceof Error ? error.message.toLowerCase() : "";
+      const isRateLimited = detail.includes("rate limit") || detail.includes("too many requests");
+      const message = isRateLimited
+        ? locale === "kk" ? "Сұрау шегіне жеттің. Біраз күтіп, қайта көр." : locale === "ru" ? "Достигнут лимит запросов. Подожди и попробуй снова." : "The request limit was reached. Wait a bit and try again."
+        : locale === "kk" ? "Сілтеме жіберілмеді. Supabase-тағы SMTP паролін (Gmail App Password) және сақталған баптауларды тексер." : locale === "ru" ? "Ссылка не отправлена. Проверь SMTP-пароль (пароль приложения Google) и сохранённые настройки Supabase." : "The link was not sent. Check the SMTP password (Google App Password) and saved Supabase settings.";
+      setAuthMessage(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setAuthMessage("");
@@ -41,16 +76,30 @@ export default function RegistrationScreen({ locale, theme, initialName, initial
         if (error || !data.user) { setAuthMessage(t(locale, "Authentication failed. Check your email and password.")); return; }
         const response = await fetch("/api/profile", { cache: "no-store" });
         const result = response.ok ? await response.json() as { profile?: { display_name?: string; city?: string; bio?: string; role?: string } | null } : null;
-        onRegister({ name: result?.profile?.display_name || String(data.user.user_metadata.display_name || initialName), email: cleanEmail, city: result?.profile?.city || String(data.user.user_metadata.city || initialCity), bio: result?.profile?.bio || "", role: result?.profile?.role || "user" });
+        onRegister({ name: result?.profile?.display_name || String(data.user.user_metadata.display_name || initialName), email: cleanEmail, city: result?.profile?.city || String(data.user.user_metadata.city || initialCity), bio: result?.profile?.bio || "", role: result?.profile?.role || "user", backendUserId: data.user.id });
       } else {
         const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password, options: { data: { display_name: name.trim(), city } } });
-        if (error || !data.user) { setAuthMessage(t(locale, "Could not create the account. Check the details and try again.")); return; }
+        if (error) {
+          const detail = error.message.toLowerCase();
+          const message = detail.includes("already registered")
+            ? locale === "kk" ? "Бұл email-мен аккаунт бар сияқты. «Аккаунтыңыз бар ма?» арқылы кіріп көр." : locale === "ru" ? "Похоже, аккаунт с этой почтой уже есть. Попробуй войти через «Уже есть аккаунт?»." : "An account may already exist for this email. Try signing in."
+            : detail.includes("rate limit") || detail.includes("too many requests")
+              ? locale === "kk" ? "Тіркелу сұрауының шегіне жеттің. Біраз күтіп, қайта көр." : locale === "ru" ? "Достигнут лимит запросов на регистрацию. Подожди и попробуй снова." : "The sign-up request limit was reached. Wait a bit and try again."
+              : detail.includes("sending confirmation email") || detail.includes("smtp") || detail.includes("email provider")
+                ? locale === "kk" ? "Supabase растау хатын жібере алмады. SMTP баптауын тексеру керек." : locale === "ru" ? "Supabase не смог отправить письмо для подтверждения. Нужно проверить настройки SMTP." : "Supabase could not send the confirmation email. Check SMTP settings."
+                : detail.includes("password")
+                  ? locale === "kk" ? "Құпиясөз талабын тексеріп, кемінде 8 таңба енгіз." : locale === "ru" ? "Проверь пароль: нужно не менее 8 символов." : "Check the password; it must be at least 8 characters."
+                  : t(locale, "Could not create the account. Check the details and try again.");
+          setAuthMessage(message);
+          return;
+        }
+        if (!data.user) { setAuthMessage(t(locale, "Could not create the account. Check the details and try again.")); return; }
         if (!data.session) {
           setSignInMode(true);
           setAuthMessage(t(locale, "Account created. Confirm your email, then sign in."));
           return;
         }
-        onRegister({ name: name.trim(), email: cleanEmail, city });
+        onRegister({ name: name.trim(), email: cleanEmail, city, backendUserId: data.user.id });
       }
     } catch {
       setAuthMessage(t(locale, "Could not reach the backend. Check the Supabase setup."));
@@ -77,10 +126,11 @@ export default function RegistrationScreen({ locale, theme, initialName, initial
           <button className="button primary full-width" type="submit" disabled={busy}>{busy ? t(locale,"Please wait…") : t(locale, signInMode ? "Sign in" : "Create profile")} <span><AppIcon name="arrowRight"/></span></button>
         </form>
         {authMessage && <p className="inline-message" role="status">{authMessage}</p>}
+        {signInMode && backendEnabled && <button type="button" className="text-button guest-button" disabled={busy} onClick={() => void requestPasswordReset()}>{locale === "kk" ? "Құпиясөзді ұмыттыңыз ба?" : locale === "ru" ? "Забыли пароль?" : "Forgot password?"}</button>}
         {backendEnabled && <button type="button" className="text-button guest-button" onClick={() => { setSignInMode((value) => !value); setAuthMessage(""); }}>{t(locale, signInMode ? "Need an account?" : "Already have an account?")}</button>}
         <div className="registration-note"><span><AppIcon name="lock"/></span><p>{t(locale, backendEnabled ? "Supabase authentication and database are connected." : "Supabase is not configured. Local demo mode is active.")}</p></div>
         <button type="button" className="text-button guest-button" onClick={onContinueAsGuest}>{t(locale,"Continue as a guest")}</button>
-        <button type="button" className="text-button guest-button admin-demo-button" onClick={onAdminDemo}><AppIcon name="lock"/> {t(locale,"Admin demo")} · admin@healthflow.local</button>
+        {!backendEnabled && <button type="button" className="text-button guest-button admin-demo-button" onClick={onAdminDemo}><AppIcon name="lock"/> {t(locale,"Admin demo")} · admin@healthflow.local</button>}
       </section>
     </div>
     <footer className="registration-footer">© 2026 HealthFlow · {t(locale,"A little movement")}</footer>

@@ -93,8 +93,13 @@ export default function SupportBot({ locale, name }: { locale: Locale; name: str
   const messageBox = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    try { setMessages(JSON.parse(localStorage.getItem("hf:support") || "[]")); }
-    catch { setMessages([]); }
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try { setMessages(JSON.parse(localStorage.getItem("hf:support") || "[]")); }
+      catch { setMessages([]); }
+    });
+    return () => { active = false; };
   }, []);
   useEffect(() => { messageBox.current?.scrollTo({ top: messageBox.current.scrollHeight, behavior: "smooth" }); }, [messages, open]);
 
