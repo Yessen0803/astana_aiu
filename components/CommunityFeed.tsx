@@ -6,8 +6,8 @@ import AppIcon from "@/components/AppIcon";
 import { recommendedPosts } from "@/data/community";
 import { t, type Locale } from "@/lib/healthflow";
 
-type Comment = { id: string; author: string; text: string };
-type Post = { id: string; author: string; caption: string; image?: string; createdAt: string; likes: string[]; comments: Comment[]; demo?: boolean; art?: string };
+type Comment = { id: string; author: string; authorId?: string; text: string; createdAt?: string };
+type Post = { id: string; author: string; authorId?: string; caption: string; image?: string; createdAt: string; likes: string[]; comments: Comment[]; demo?: boolean; art?: string };
 type Report = { id: string; postId: string; postAuthor: string; reporter: string; reason: string; details: string; createdAt: string };
 const storageKey = "hf:posts";
 const reportKey = "hf:reports";
@@ -43,16 +43,35 @@ export default function CommunityFeed({ locale, author }: { locale: Locale; auth
   const [reportPost, setReportPost] = useState<Post | null>(null);
   const [reportReason, setReportReason] = useState("");
   const [reportDetails, setReportDetails] = useState("");
+  const [currentUserId, setCurrentUserId] = useState("");
+  const [databaseConnected, setDatabaseConnected] = useState(false);
 
   useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || "[]") as Post[];
-      const hidden = JSON.parse(localStorage.getItem("hf:hidden-posts") || "[]") as string[];
-      setHiddenPostIds(hidden);
-      const savedIds = new Set(saved.map((post) => post.id));
-      setPosts([...saved, ...seedPosts.filter((post) => !savedIds.has(post.id) && !hidden.includes(post.id))]);
-    } catch { setPosts(seedPosts); }
-  }, []);
+    let cancelled = false;
+    void fetch("/api/community", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Community database unavailable");
+      const result = await response.json() as { userId?: string; posts?: Post[] };
+      if (cancelled) return;
+      setCurrentUserId(result.userId || ""); setDatabaseConnected(true);
+      const remote = Array.isArray(result.posts) ? result.posts : [];
+      let saved: Post[] = [];
+      try { saved = JSON.parse(localStorage.getItem(storageKey) || "[]") as Post[]; } catch { /* Ignore a malformed local cache. */ }
+      const remoteIds = new Set(remote.map((post) => post.id));
+      const localMine = saved.filter((post) => post.author === author && !remoteIds.has(post.id));
+      const ids = new Set([...remoteIds, ...localMine.map((post) => post.id)]);
+      setPosts([...remote, ...localMine, ...seedPosts.filter((post) => !ids.has(post.id))]);
+    }).catch(() => {
+      if (cancelled) return;
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey) || "[]") as Post[];
+        const hidden = JSON.parse(localStorage.getItem("hf:hidden-posts") || "[]") as string[];
+        setHiddenPostIds(hidden);
+        const savedIds = new Set(saved.map((post) => post.id));
+        setPosts([...saved, ...seedPosts.filter((post) => !savedIds.has(post.id) && !hidden.includes(post.id))]);
+      } catch { setPosts(seedPosts); }
+    });
+    return () => { cancelled = true; };
+  }, [author]);
 
   function commit(next: Post[]) {
     try { localStorage.setItem(storageKey, JSON.stringify(next)); setPosts(next); return true; }
@@ -65,30 +84,64 @@ export default function CommunityFeed({ locale, author }: { locale: Locale; auth
     try {
       const image = await compress(photo);
       if (image.length > 600000) { setMessage(t(locale, "Choose a smaller photo.")); return; }
-      const next = [{ id: `post-${Date.now()}`, author: author || "Есен", caption: caption.trim(), image, createdAt: new Date().toISOString(), likes: [], comments: [] }, ...posts].slice(0, 12 + seedPosts.length);
+      let newPost: Post = { id: `post-${Date.now()}`, author: author || "Есен", authorId: currentUserId || undefined, caption: caption.trim(), image, createdAt: new Date().toISOString(), likes: [], comments: [] };
+      if (databaseConnected) {
+        const response = await fetch("/api/community", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "post", caption: newPost.caption, image }) });
+        if (!response.ok) throw new Error(t(locale, "Could not save the photo."));
+        const result = await response.json() as { post?: Post };
+        if (result.post) newPost = { ...newPost, ...result.post, author, authorId: currentUserId };
+      }
+      const next = [newPost, ...posts].slice(0, 12 + seedPosts.length);
       if (commit(next)) { setCaption(""); setPhoto(null); const input = document.getElementById("community-photo") as HTMLInputElement | null; if (input) input.value = ""; setMessage(t(locale, "Photo published.")); setTab("mine"); }
     } catch (error) { setMessage(error instanceof Error ? error.message : t(locale, "Could not save the photo.")); }
   }
-  function toggleLike(post: Post) {
-    commit(posts.map((item) => item.id === post.id ? { ...item, likes: item.likes.includes(author) ? item.likes.filter((name) => name !== author) : [...item.likes, author] } : item));
+  function liked(post: Post) { return post.authorId && currentUserId ? post.likes.includes(currentUserId) : post.likes.includes(author); }
+  function mine(post: Post) { return post.authorId && currentUserId ? post.authorId === currentUserId : post.author === author; }
+  async function toggleLike(post: Post) {
+    const wasLiked = liked(post);
+    const updated = posts.map((item) => item.id === post.id ? { ...item, likes: wasLiked ? item.likes.filter((id) => id !== (item.authorId ? currentUserId : author)) : [...item.likes, item.authorId ? currentUserId : author] } : item);
+    if (databaseConnected && post.authorId) {
+      const response = await fetch("/api/community", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "like", post_id: post.id, enabled: !wasLiked }) });
+      if (!response.ok) { setMessage(t(locale, "Could not save your like.")); return; }
+    }
+    commit(updated);
   }
-  function submitComment(post: Post, text: string) {
+  async function submitComment(post: Post, text: string) {
     const value = text.trim();
     if (!value) return;
-    const next = posts.map((item) => item.id === post.id ? { ...item, comments: [...item.comments, { id: `comment-${Date.now()}`, author, text: value }] } : item);
+    let comment: Comment = { id: `comment-${post.id}-${post.comments.length + 1}`, author, authorId: currentUserId || undefined, text: value, createdAt: new Date().toISOString() };
+    if (databaseConnected && post.authorId) {
+      const response = await fetch("/api/community", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "comment", post_id: post.id, text: value }) });
+      if (!response.ok) { setMessage(t(locale, "Could not save your comment.")); return; }
+      const result = await response.json() as { comment?: Comment };
+      if (result.comment) comment = result.comment;
+    }
+    const next = posts.map((item) => item.id === post.id ? { ...item, comments: [...item.comments, comment] } : item);
     if (commit(next)) { setDrafts((current) => ({ ...current, [post.id]: "" })); setStickerPost(null); }
   }
-  function addComment(event: FormEvent, post: Post) { event.preventDefault(); submitComment(post, drafts[post.id] || ""); }
-  function remove(post: Post) { commit(posts.filter((item) => item.id !== post.id)); }
+  function addComment(event: FormEvent, post: Post) { event.preventDefault(); void submitComment(post, drafts[post.id] || ""); }
+  async function remove(post: Post) {
+    if (databaseConnected && post.authorId) {
+      const response = await fetch(`/api/community?id=${encodeURIComponent(post.id)}`, { method: "DELETE" });
+      if (!response.ok) { setMessage(t(locale, "Could not remove the post.")); return; }
+    }
+    commit(posts.filter((item) => item.id !== post.id));
+  }
   async function copyPost(post: Post) {
     const url = `${window.location.origin}/community#post-${encodeURIComponent(post.id)}`;
     try { await navigator.clipboard.writeText(url); }
     catch { const input = document.createElement("textarea"); input.value = url; input.style.position = "fixed"; input.style.opacity = "0"; document.body.append(input); input.select(); document.execCommand("copy"); input.remove(); }
     setMenuPost(null); setMessage(t(locale, "Post link copied."));
   }
-  function submitReport(event: FormEvent) {
+  async function submitReport(event: FormEvent) {
     event.preventDefault();
     if (!reportPost || !reportReason) return;
+    if (databaseConnected && reportPost.authorId) {
+      const reasons: Record<string, string> = { "Spam or advertising": "spam", "Harassment or hate": "harassment", "False information": "misinformation", "Inappropriate content": "inappropriate", Other: "other" };
+      const response = await fetch("/api/community", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "report", post_id: reportPost.id, reason: reasons[reportReason], details: reportDetails.trim() }) });
+      if (!response.ok) { setMessage(t(locale, "Could not save the report.")); return; }
+      setReportPost(null); setReportReason(""); setReportDetails(""); setMessage(t(locale, "Report sent to administrators.")); return;
+    }
     try {
       const previous = JSON.parse(localStorage.getItem(reportKey) || "[]") as Report[];
       const report: Report = { id: `report-${Date.now()}`, postId: reportPost.id, postAuthor: reportPost.author, reporter: author || t(locale, "Guest user"), reason: reportReason, details: reportDetails.trim(), createdAt: new Date().toISOString() };
@@ -105,16 +158,16 @@ export default function CommunityFeed({ locale, author }: { locale: Locale; auth
     event.preventDefault(); setSelectedPost(post);
   }
 
-  const visiblePosts = posts.filter((post) => !hiddenPostIds.includes(post.id) && (tab === "recommendations" ? post.author !== author : post.author === author));
+  const visiblePosts = posts.filter((post) => !hiddenPostIds.includes(post.id) && (tab === "recommendations" ? !mine(post) : mine(post)));
   const dateLocale = locale === "kk" ? "kk-KZ" : "ru-RU";
   return <section className="panel community-feed">
     <div className="panel-heading"><div><span className="eyebrow">{t(locale, "Community")}</span><h2>{t(locale, "Community posts")}</h2><p>{t(locale, "Share a photo and a short note")}</p></div><span className="panel-icon"><AppIcon name="community"/></span></div>
-    <form className="post-composer" onSubmit={publish}><textarea value={caption} onChange={(event) => setCaption(event.target.value)} maxLength={500} placeholder={t(locale, "Write a caption…")} aria-label={t(locale, "Write a caption…")}/><div className="composer-actions"><label className="button secondary upload-button" htmlFor="community-photo">＋ {t(locale, "Choose photo")}</label><input id="community-photo" type="file" accept="image/*" onChange={(event) => setPhoto(event.target.files?.[0] || null)}/><span className="file-name">{photo?.name || t(locale, "Photo limit")}</span><button className="button primary" type="submit">{t(locale, "Publish")}</button></div><p className="local-note">{t(locale, "Community demo data is saved in this browser only.")}</p>{message && <p className="inline-message" role="status" aria-live="polite">{message}</p>}</form>
-    <div className="community-tabs" role="tablist" aria-label={t(locale, "Community posts")}><button type="button" role="tab" aria-selected={tab === "recommendations"} className={tab === "recommendations" ? "selected" : ""} onClick={() => setTab("recommendations")}>{t(locale, "Recommendations")} <span>{posts.filter((post) => post.author !== author).length}</span></button><button type="button" role="tab" aria-selected={tab === "mine"} className={tab === "mine" ? "selected" : ""} onClick={() => setTab("mine")}>{t(locale, "My posts")} <span>{posts.filter((post) => post.author === author).length}</span></button></div>
+    <form className="post-composer" onSubmit={publish}><textarea value={caption} onChange={(event) => setCaption(event.target.value)} maxLength={500} placeholder={t(locale, "Write a caption…")} aria-label={t(locale, "Write a caption…")}/><div className="composer-actions"><label className="button secondary upload-button" htmlFor="community-photo">＋ {t(locale, "Choose photo")}</label><input id="community-photo" type="file" accept="image/*" onChange={(event) => setPhoto(event.target.files?.[0] || null)}/><span className="file-name">{photo?.name || t(locale, "Photo limit")}</span><button className="button primary" type="submit">{t(locale, "Publish")}</button></div><p className="local-note">{databaseConnected ? t(locale, "Community posts are saved to your account.") : t(locale, "Community demo data is saved in this browser only.")}</p>{message && <p className="inline-message" role="status" aria-live="polite">{message}</p>}</form>
+    <div className="community-tabs" role="tablist" aria-label={t(locale, "Community posts")}><button type="button" role="tab" aria-selected={tab === "recommendations"} className={tab === "recommendations" ? "selected" : ""} onClick={() => setTab("recommendations")}>{t(locale, "Recommendations")} <span>{posts.filter((post) => !mine(post)).length}</span></button><button type="button" role="tab" aria-selected={tab === "mine"} className={tab === "mine" ? "selected" : ""} onClick={() => setTab("mine")}>{t(locale, "My posts")} <span>{posts.filter((post) => mine(post)).length}</span></button></div>
     <div className="post-list">{visiblePosts.length ? visiblePosts.map((post) => <article className="post-card" key={post.id} id={`post-${post.id}`} role="button" tabIndex={0} onClick={(event) => openPostFromCard(event, post)} onKeyDown={(event) => openPostFromKeyboard(event, post)}>
-      <header className="post-header"><button className="avatar community-author-avatar" type="button" onClick={() => setSelectedAuthor(post.author)} aria-label={`${t(locale, "Open profile")}: ${post.author}`}>{[...post.author][0]}</button><div><button className="community-author-name" type="button" onClick={() => setSelectedAuthor(post.author)}>{post.author}</button><small>{new Date(post.createdAt).toLocaleDateString(dateLocale, { day: "numeric", month: "short" })}</small></div>{post.demo ? <span className="demo-tag">{t(locale, "Recommended")}</span> : post.author === author && <button className="text-button danger" type="button" onClick={() => remove(post)}>{t(locale, "Remove post")}</button>}<div className="post-menu-wrap"><button className="icon-button post-menu-trigger" type="button" aria-label={t(locale, "Post actions")} aria-expanded={menuPost === post.id} onClick={() => setMenuPost(menuPost === post.id ? null : post.id)}><AppIcon name="options"/></button>{menuPost === post.id && <div className="post-menu" role="menu"><button type="button" role="menuitem" onClick={() => void copyPost(post)}><AppIcon name="copy"/>{t(locale, "Copy post link")}</button><button type="button" role="menuitem" onClick={() => { setReportPost(post); setMenuPost(null); }}><AppIcon name="flag"/>{t(locale, "Report post")}</button></div>}</div></header>
+      <header className="post-header"><button className="avatar community-author-avatar" type="button" onClick={() => setSelectedAuthor(post.author)} aria-label={`${t(locale, "Open profile")}: ${post.author}`}>{[...post.author][0]}</button><div><button className="community-author-name" type="button" onClick={() => setSelectedAuthor(post.author)}>{post.author}</button><small>{new Date(post.createdAt).toLocaleDateString(dateLocale, { day: "numeric", month: "short" })}</small></div>{post.demo ? <span className="demo-tag">{t(locale, "Recommended")}</span> : mine(post) && <button className="text-button danger" type="button" onClick={() => void remove(post)}>{t(locale, "Remove post")}</button>}<div className="post-menu-wrap"><button className="icon-button post-menu-trigger" type="button" aria-label={t(locale, "Post actions")} aria-expanded={menuPost === post.id} onClick={() => setMenuPost(menuPost === post.id ? null : post.id)}><AppIcon name="options"/></button>{menuPost === post.id && <div className="post-menu" role="menu"><button type="button" role="menuitem" onClick={() => void copyPost(post)}><AppIcon name="copy"/>{t(locale, "Copy post link")}</button><button type="button" role="menuitem" onClick={() => { setReportPost(post); setMenuPost(null); }}><AppIcon name="flag"/>{t(locale, "Report post")}</button></div>}</div></header>
       {post.image ? <NextImage className="post-photo" src={post.image} alt={post.caption || t(locale, "Community photo")} width={1000} height={800} unoptimized/> : <div className="post-art"><AppIcon name={post.art || "movement"}/></div>}
-      <p className="post-caption">{post.demo ? t(locale,post.caption) : post.caption}</p><div className="post-actions"><button className={post.likes.includes(author) ? "like-button liked" : "like-button"} type="button" onClick={() => toggleLike(post)} aria-pressed={post.likes.includes(author)}><AppIcon name="heart"/> {t(locale, "Like")} · {post.likes.length}</button><span>{post.comments.length} {t(locale, "comments")}</span><button className="post-detail-link" type="button" onClick={() => setSelectedPost(post)}>{t(locale, "View details")}</button></div>
+      <p className="post-caption">{post.demo ? t(locale,post.caption) : post.caption}</p><div className="post-actions"><button className={liked(post) ? "like-button liked" : "like-button"} type="button" onClick={() => void toggleLike(post)} aria-pressed={liked(post)}><AppIcon name="heart"/> {t(locale, "Like")} · {post.likes.length}</button><span>{post.comments.length} {t(locale, "comments")}</span><button className="post-detail-link" type="button" onClick={() => setSelectedPost(post)}>{t(locale, "View details")}</button></div>
       {post.comments.length > 0 && <div className="comments">{post.comments.map((comment) => <p key={comment.id}><b>{comment.author}:</b> {post.demo ? t(locale,comment.text) : comment.text}</p>)}</div>}
       <form className="comment-form" onSubmit={(event) => addComment(event, post)}><input value={drafts[post.id] || ""} onChange={(event) => setDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder={t(locale, "Write a comment…")} maxLength={240} aria-label={t(locale, "Write a comment…")}/><button className="sticker-toggle" type="button" aria-label={t(locale, "Send a sticker")} aria-expanded={stickerPost === post.id} onClick={() => setStickerPost(stickerPost === post.id ? null : post.id)}><AppIcon name="sticker"/></button><button className="button secondary small" type="submit">{t(locale, "Comment")}</button></form>
       {stickerPost === post.id && <div className="sticker-picker" aria-label={t(locale, "Choose a sticker")}>{stickers.map((sticker) => <button type="button" key={sticker.label} aria-label={`${t(locale, "Send a sticker")} ${t(locale, sticker.label)}`} onClick={() => submitComment(post, t(locale, sticker.label))}><AppIcon name={sticker.icon}/></button>)}</div>}

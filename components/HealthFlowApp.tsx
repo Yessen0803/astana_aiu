@@ -23,6 +23,7 @@ import Board from "@/components/Board";
 import { recipes } from "@/data/requests";
 import AchievementGrid from "@/components/AchievementGrid";
 import CommunityFeed from "@/components/CommunityFeed";
+import { trainingRecordFromDay, type ActivityContext, type ActivityTrainingRecord } from "@/lib/activity-recommender";
 import RegistrationScreen from "@/components/RegistrationScreen";
 import SupportBot from "@/components/SupportBot";
 import WellnessPreferences from "@/components/WellnessPreferences";
@@ -83,6 +84,8 @@ export default function HealthFlowApp() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [authorized, setAuthorized] = useState(false);
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [activityTrainingData, setActivityTrainingData] = useState<ActivityTrainingRecord[]>([]);
+  const [activitiesFromDatabase, setActivitiesFromDatabase] = useState(false);
   const [friends, setFriends] = useState<Friend[]>(demoFriends);
   const [friendQuery, setFriendQuery] = useState("");
   const [selectedFriend, setSelectedFriend] = useState<Friend | null>(null);
@@ -109,7 +112,10 @@ export default function HealthFlowApp() {
     setNotifications(read<HealthNotification[]>("hf:notifications", []));
     setSupportThreads(read<SupportThread[]>("hf:support-inbox", []));
     setAdminSettings({ stepGoal: 8000, waterGoal: 2000, communityEnabled: true, ...read<Partial<{ stepGoal: number; waterGoal: number; communityEnabled: boolean }>>("hf:admin-settings", {}) });
-    setActivities(read("hf:activity-log", [])); setFriends(read("hf:friends", demoFriends)); setReservations(read("hf:reservations", []));
+    const savedActivities = read<Activity[]>("hf:activity-log", []);
+    setActivities(savedActivities);
+    setActivityTrainingData(savedActivities.map((activity) => trainingRecordFromDay(activity, read(`hf:day:${activity.date}`, emptyDay()))));
+    setFriends(read("hf:friends", demoFriends)); setReservations(read("hf:reservations", []));
     setReady(true);
   }, []);
   useEffect(() => {
@@ -166,6 +172,95 @@ export default function HealthFlowApp() {
     void loadRemoteDailyLog();
     return () => { cancelled = true; };
   }, [focusDate, ready, authorized]);
+  useEffect(() => {
+    if (!ready || !authorized || !backendUserId) return;
+    let cancelled = false;
+    const localActivities = read<Activity[]>("hf:activity-log", []);
+    setActivities([]);
+    setActivityTrainingData([]);
+    setActivitiesFromDatabase(false);
+    void (async () => {
+      const unsynced = localActivities.filter((item) => item.id.startsWith("act-")).slice(0, 500);
+      let syncFailed = false;
+      if (unsynced.length) {
+        try {
+          const syncResponse = await fetch("/api/activities", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ activities: unsynced.map((item) => ({ client_activity_id: item.id, activity_date: item.date, activity_name: item.name, duration_minutes: item.minutes })) }),
+          });
+          syncFailed = !syncResponse.ok;
+        } catch { syncFailed = true; }
+      }
+      try {
+        const response = await fetch("/api/activities", { cache: "no-store" });
+        if (!response.ok) throw new Error("Activity history could not be loaded");
+        const result = await response.json() as { activities?: ActivityTrainingRecord[] };
+        if (cancelled || !Array.isArray(result.activities)) return;
+        if (syncFailed && result.activities.length === 0) {
+          setActivities(localActivities);
+          setActivitiesFromDatabase(false);
+          return;
+        }
+        setActivities(result.activities);
+        setActivityTrainingData(result.activities);
+        setActivitiesFromDatabase(true);
+        save("hf:activity-log", result.activities);
+      } catch {
+        if (!cancelled) setActivities(localActivities);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [ready, authorized, backendUserId]);
+  useEffect(() => {
+    if (!ready || !authorized || !backendUserId || !isSupabaseConfigured()) return;
+    let cancelled = false;
+    void (async () => {
+      const local = read<Reservation[]>("hf:reservations", []);
+      let syncFailed = false;
+      for (const item of local.filter((reservation) => reservation.id.startsWith("res-")).slice(0, 100)) {
+        const place = restaurants.find((candidate) => candidate.name === item.place);
+        try {
+          const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: item.id, place_id: item.placeId || place?.id || `local-${item.id.slice(4)}`, place_name: item.place, reservation_date: item.date, reservation_time: item.time, guest_count: item.guests, description: item.description || "" }) });
+          if (!response.ok) { syncFailed = true; continue; }
+          const result = await response.json() as { reservation?: Reservation };
+          if (result.reservation) {
+            const migrated = read<Reservation[]>("hf:reservations", []).map((row) => row.id === item.id ? result.reservation! : row);
+            save("hf:reservations", migrated);
+          }
+        } catch { syncFailed = true; }
+      }
+      try {
+        const response = await fetch("/api/reservations", { cache: "no-store" });
+        if (!response.ok) throw new Error("Reservations could not be loaded");
+        const result = await response.json() as { reservations?: Reservation[] };
+        if (cancelled || !Array.isArray(result.reservations)) return;
+        if (syncFailed && result.reservations.length === 0) return;
+        setReservations(result.reservations);
+        save("hf:reservations", result.reservations);
+      } catch { /* Keep local reservations available offline. */ }
+    })();
+    return () => { cancelled = true; };
+  }, [ready, authorized, backendUserId, isAdmin]);
+  useEffect(() => {
+    if (!ready || !authorized || !backendUserId || !isSupabaseConfigured()) return;
+    let cancelled = false;
+    void (async () => {
+      const local = read<HealthNotification[]>("hf:notifications", []);
+      for (const item of local.filter((notification) => !/^[0-9a-f-]{36}$/i.test(notification.id)).slice(0, 100)) {
+        try {
+          await fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: item.id, title: item.title, body: item.message, icon: item.icon }) });
+        } catch { /* Local reminders remain available if sync is offline. */ }
+      }
+      try {
+        const response = await fetch("/api/notifications", { cache: "no-store" });
+        if (!response.ok) return;
+        const result = await response.json() as { notifications?: HealthNotification[] };
+        if (!cancelled && Array.isArray(result.notifications)) { setNotifications(result.notifications); save("hf:notifications", result.notifications); }
+      } catch { /* Keep local reminders when offline. */ }
+    })();
+    return () => { cancelled = true; };
+  }, [ready, authorized, backendUserId]);
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 2600); return () => window.clearTimeout(timer); }, [toast]);
   useEffect(() => { document.documentElement.lang = locale === "kk" ? "kk" : locale; }, [locale]);
   useEffect(() => {
@@ -213,19 +308,42 @@ export default function HealthFlowApp() {
   }, [ready, authorized, locale, name]);
 
   function updateNotifications(updater: (current: HealthNotification[]) => HealthNotification[]) { setNotifications((current) => { const updated = updater(current); save("hf:notifications", updated); return updated; }); }
-  function markNotificationRead(id: string) { updateNotifications((current) => current.map((item) => item.id === id ? { ...item, read: true } : item)); }
-  function markAllNotificationsRead() { updateNotifications((current) => current.map((item) => ({ ...item, read: true }))); }
-  function clearReadNotifications() { updateNotifications((current) => current.filter((item) => !item.read)); }
-  function clearUnreadNotifications() { updateNotifications((current) => current.filter((item) => item.read)); }
-  function openNotification(item: HealthNotification) { markNotificationRead(item.id); setSelectedNotification({ ...item, read: true }); setNotificationsOpen(false); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  async function markNotificationRead(id: string) {
+    if (backendUserId && /^[0-9a-f-]{36}$/i.test(id)) {
+      const response = await fetch("/api/notifications", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, read: true }) });
+      if (!response.ok) { setToast(t(locale, "Could not update notifications.")); return false; }
+    }
+    updateNotifications((current) => current.map((item) => item.id === id ? { ...item, read: true } : item));
+    return true;
+  }
+  async function markAllNotificationsRead() {
+    const unread = notifications.filter((item) => !item.read);
+    const ids = unread.map((item) => item.id).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    if (backendUserId && ids.length) {
+      const response = await fetch("/api/notifications", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, read: true }) });
+      if (!response.ok) { setToast(t(locale, "Could not update notifications.")); return; }
+    }
+    updateNotifications((current) => current.map((item) => ({ ...item, read: true })));
+  }
+  async function clearReadNotifications() {
+    if (backendUserId) { const response = await fetch("/api/notifications?read=true", { method: "DELETE" }); if (!response.ok) { setToast(t(locale, "Could not clear notifications.")); return; } }
+    updateNotifications((current) => current.filter((item) => !item.read));
+  }
+  async function clearUnreadNotifications() {
+    if (backendUserId) { const response = await fetch("/api/notifications?unread=true", { method: "DELETE" }); if (!response.ok) { setToast(t(locale, "Could not clear notifications.")); return; } }
+    updateNotifications((current) => current.filter((item) => item.read));
+  }
+  async function openNotification(item: HealthNotification) { if (!await markNotificationRead(item.id)) return; setSelectedNotification({ ...item, read: true }); setNotificationsOpen(false); window.scrollTo({ top: 0, behavior: "smooth" }); }
   function addReminder(title: string, message: string, icon: string) {
     const item: HealthNotification = { id: `reminder-${Date.now()}`, title, message, icon, createdAt: new Date().toISOString(), read: false };
     setNotifications((current) => { const updated = [item, ...current].slice(0, 40); save("hf:notifications", updated); return updated; });
+    if (backendUserId) void fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: item.id, title, body: message, icon }) }).then(async (response) => { if (!response.ok) throw new Error("Notification sync failed"); const result = await response.json() as { notification?: HealthNotification }; if (!result.notification) return; setNotifications((current) => { const updated = current.map((row) => row.id === item.id ? result.notification! : row); save("hf:notifications", updated); return updated; }); }).catch(() => setToast(t(locale, "Notification saved on this device; server sync failed.")));
     setToast(`${title} · ${message}`);
   }
   function sendAdminAnnouncement(title: string, message: string) {
     const item: HealthNotification = { id: `announcement-${Date.now()}`, title, message, icon: "notifications", createdAt: new Date().toISOString(), read: false };
     setNotifications((current) => { const updated = [item, ...current].slice(0, 40); save("hf:notifications", updated); return updated; });
+    if (backendUserId && isAdmin) void fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ broadcast: true, client_id: item.id, title, body: message, icon: item.icon }) }).then((response) => { if (!response.ok) throw new Error("Announcement sync failed"); }).catch(() => setToast(t(locale, "Announcement could not be sent to all accounts.")));
     setToast(t(locale, "Announcement sent"));
   }
   const supportThreadId = backendUserId || (accountEmail ? accountEmail.toLocaleLowerCase() : "guest:local");
@@ -278,8 +396,26 @@ export default function HealthFlowApp() {
   }
   function updateDay(patch: Partial<DayData>) { const next = { ...day, ...patch }; setDay(next); save(`hf:day:${focusDate}`, next); persistDayToBackend(focusDate, next); }
   function addActivity(activityName: string, minutes = 30) {
-    const next: Activity[] = [{ id: `act-${Date.now()}`, name: activityName, date: focusDate, minutes }, ...activities].slice(0, 500);
+    const entry: Activity = { id: `act-${Date.now()}`, name: activityName, date: focusDate, minutes };
+    const next: Activity[] = [entry, ...activities].slice(0, 500);
     setActivities(next); save("hf:activity-log", next); setToast(`${activityName} · ${t(locale, "Added to today")}`);
+    setActivityTrainingData((current) => [trainingRecordFromDay(entry, day), ...current].slice(0, 500));
+    if (!backendUserId) return;
+    void fetch("/api/activities", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_activity_id: entry.id, activity_date: entry.date, activity_name: entry.name, duration_minutes: entry.minutes }) })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Activity sync failed");
+        const result = await response.json() as { activities?: Activity[] };
+        const syncedActivity = result.activities?.[0];
+        if (!syncedActivity) return;
+        setActivities((current) => {
+          const synced = current.map((item) => item.id === entry.id ? syncedActivity : item);
+          save("hf:activity-log", synced);
+          return synced;
+        });
+        setActivityTrainingData((current) => current.map((item) => item.id === entry.id ? { ...item, ...syncedActivity } : item));
+        setActivitiesFromDatabase(true);
+      })
+      .catch(() => setToast(locale === "kk" ? "Белсенділік құрылғыда сақталды, дерекқорға жіберілмеді." : locale === "ru" ? "Активность сохранена на устройстве, но не отправлена в базу." : "Activity saved on this device but not synced to the database."));
   }
   function planActivity(activityName: string) {
     if (day.planned.includes(activityName)) return;
@@ -344,6 +480,7 @@ export default function HealthFlowApp() {
     if (supabase) void supabase.auth.signOut().catch(() => {});
     save("hf:account", null); save("hf:guest-access", false);
     setBackendUserId("");
+    setActivitiesFromDatabase(false);
     setAccountEmail(""); setIsAdmin(false); setAuthorized(false); setSelectedNotification(null);
     router.replace("/");
   }
@@ -368,9 +505,15 @@ export default function HealthFlowApp() {
     return true;
   }
   function removeFriend(id: string) { const next = friends.filter((item) => item.id !== id); setFriends(next); save("hf:friends", next); setSelectedFriend(null); }
-  function reserve(event: FormEvent) { event.preventDefault(); if (!booking) return; const restaurant = restaurants.find((item) => item.id === booking.id); if (!restaurant) return; const next = [{ id: `res-${Date.now()}`, place: restaurant.name, date: booking.date, time: booking.time, guests: booking.guests, status: "pending" as const, description: restaurant.type }, ...reservations]; setReservations(next); save("hf:reservations", next); setBooking(null); setToast(t(locale, "Reservation request received.")); }
-  function cancelReservation(id: string) { const next = reservations.filter((item) => item.id !== id); setReservations(next); save("hf:reservations", next); }
-  function setReservationStatus(id: string, status: "accepted" | "rejected") { const next = reservations.map((item) => item.id === id ? { ...item, status } : item); setReservations(next); save("hf:reservations", next); }
+  async function reserve(event: FormEvent) { event.preventDefault(); if (!booking) return; const restaurant = restaurants.find((item) => item.id === booking.id); if (!restaurant) return; const entry: Reservation = { id: `res-${Date.now()}`, placeId: restaurant.id, place: restaurant.name, date: booking.date, time: booking.time, guests: booking.guests, status: "pending", description: restaurant.type }; const next = [entry, ...reservations]; setReservations(next); save("hf:reservations", next); setBooking(null); setToast(t(locale, "Reservation request received.")); if (backendUserId) { try { const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: entry.id, place_id: restaurant.id, place_name: restaurant.name, reservation_date: booking.date, reservation_time: booking.time, guest_count: booking.guests, description: restaurant.type }) }); if (!response.ok) throw new Error("Booking sync failed"); const result = await response.json() as { reservation?: Reservation }; if (result.reservation) { const saved = next.map((item) => item.id === entry.id ? result.reservation! : item); setReservations(saved); save("hf:reservations", saved); } } catch { setToast(t(locale, "Reservation saved on this device; server sync failed.")); } } }
+  async function cancelReservation(id: string) { const next = reservations.filter((item) => item.id !== id); setReservations(next); save("hf:reservations", next); if (backendUserId && /^[0-9a-f-]{36}$/i.test(id)) { try { const response = await fetch(`/api/reservations?id=${encodeURIComponent(id)}`, { method: "DELETE" }); if (!response.ok) throw new Error("Cancel failed"); } catch { setToast(t(locale, "Could not cancel booking. Refresh and try again.")); } } }
+  async function setReservationStatus(id: string, status: "accepted" | "rejected"): Promise<boolean> {
+    if (backendUserId && /^[0-9a-f-]{36}$/i.test(id)) {
+      try { const response = await fetch("/api/reservations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status }) }); if (!response.ok) throw new Error("Status update failed"); }
+      catch { setToast(t(locale, "Booking status could not be saved.")); return false; }
+    }
+    const next = reservations.map((item) => item.id === id ? { ...item, status } : item); setReservations(next); save("hf:reservations", next); return true;
+  }
   function updateCity(value: string) { setCity(value); save("hf:city-name", value); const ids: Record<string,string> = { "Астана":"astana", "Алматы":"almaty", "Шымкент":"shymkent", "Қарағанды":"karaganda" }; const id = ids[value] || value; save("hf:city", id); }
 
   const weekActivity = useMemo(() => activities.filter((item) => { const date = new Date(`${item.date}T12:00:00`); const start = new Date(); start.setDate(start.getDate() - 6); start.setHours(0, 0, 0, 0); return date >= start; }), [activities]);
@@ -410,7 +553,7 @@ export default function HealthFlowApp() {
 <div className="content-wrap">{view === "today" && <TodayView locale={locale} name={name} day={day} habits={habits} stepInput={stepInput} setStepInput={setStepInput} onDate={setFocusDate} onHabit={toggleHabit} onWater={() => updateDay({ water: Math.max(0, day.water + 200) })} onSteps={() => { const parsed = Math.max(0, Math.min(100000, Number(stepInput) || 0)); updateDay({ steps: parsed }); setToast("Қадам саны сақталды"); }} onHabitAdd={addHabit} customHabit={customHabit} setCustomHabit={setCustomHabit} onMove={planActivity} onNavigate={changeView} progress={progress} waterGoal={waterGoal} stepGoal={stepGoal}/>}</div>
       <div className="content-wrap">{view === "planning" && <PlanningView locale={locale} focusDate={focusDate} onDate={setFocusDate} day={day} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView}/>}</div>
       {view === "nutrition" && <div className="content-wrap nutrition-wrap"><PageIntro eyebrow={t(locale,"Nutrition")} title={t(locale,"Nutrition")} subtitle={t(locale,"Plan monthly meals, track calories and portions, and calculate groceries automatically.")}/><Board locale={locale} onPlanChange={persistMealPlanToBackend} onMealPlanned={({name,slot,day,month})=>{const date=new Date(`${month}-${String(day).padStart(2,"0")}T12:00:00`);const message=t(locale,"Planned meal reminder").replace("{meal}",name).replace("{slot}",t(locale,slot)).replace("{date}",formatDate(date,locale));addReminder(t(locale,"Meal reminder"),message,"bowl");}}/></div>}
-      <div className="content-wrap">{view === "movement" && <MovementView locale={locale} planned={day.planned} done={day.done} customWorkout={customWorkout} setCustomWorkout={setCustomWorkout} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView}/>}</div>
+      <div className="content-wrap">{view === "movement" && <MovementView locale={locale} planned={day.planned} done={day.done} activities={activities} trainingData={activityTrainingData} activityContext={{ date: focusDate, steps: day.steps, sleepStart: day.sleepLogged ? day.sleepStart : "", sleepEnd: day.sleepLogged ? day.sleepEnd : "", mood: day.mood } satisfies ActivityContext} activitiesFromDatabase={activitiesFromDatabase} customWorkout={customWorkout} setCustomWorkout={setCustomWorkout} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView}/>}</div>
       <div className="content-wrap">{view === "care" && <CareView locale={locale} day={day} focusDate={focusDate} onDate={setFocusDate} onDay={updateDay}/>}</div>
       {view === "progress" && <div className="content-wrap"><PageIntro eyebrow={t(locale,"Progress")} title={t(locale,"Progress")} subtitle={t(locale,"Small consistent steps are the beginning of big changes.")}/><ProgressView locale={locale} stats={stats} focusDate={focusDate} onNavigate={changeView}/><AchievementGrid locale={locale} stats={stats}/></div>}
       {view === "notifications" && <div className="content-wrap"><NotificationsView locale={locale} notifications={notifications} onOpen={openNotification} onClear={clearReadNotifications}/></div>}
