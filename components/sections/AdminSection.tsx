@@ -10,7 +10,7 @@ import { t, type Locale } from "@/lib/healthflow";
 import { sortAdminAnnouncements, sortAdminAudit, sortAdminPeople, sortAdminPosts, sortAdminReports, sortAdminReservations, sortAdminThreads } from "@/lib/admin-sorting";
 import { recommendedPosts } from "@/data/community";
 
-type AdminPost = { id: string; author: string; caption: string; createdAt: string; image?: string; art?: string; demo?: boolean; likes?: string[]; comments?: unknown[] };
+type AdminPost = { id: string; author: string; authorId?: string; caption: string; createdAt: string; image?: string; art?: string; demo?: boolean; likes?: string[]; comments?: unknown[] };
 type AdminReport = { id: string; postId: string; postAuthor: string; reporter: string; reason: string; details: string; createdAt: string };
 type AdminRole = "user" | "moderator" | "admin";
 type AdminAnnouncement = { id: string; title: string; message: string; createdAt: string };
@@ -66,7 +66,7 @@ const hasAdminQuery = (query: string, ...values: unknown[]) => {
 };
 function makeAdminLog(action: string, actor: string): AdminLog { const createdAt = new Date().toISOString(); return { id: `admin-${Date.now()}`, action, actor, createdAt }; }
 
-export function AdminView({ locale, email, name, page, threads, reservations, onReply, onReservationStatus, onBroadcast, onExport, onSettingsSave }: { locale: Locale; email: string; name: string; page: AdminPageId; threads: SupportThread[]; reservations: Reservation[]; onReply: (threadId: string, text: string) => void; onReservationStatus: (id: string, status: "accepted" | "rejected") => void; onBroadcast: (title: string, message: string) => void; onExport: () => void; onSettingsSave: (settings: AdminSettings) => void }) {
+export function AdminView({ locale, email, name, page, threads, reservations, onReply, onReservationStatus, onBroadcast, onExport, onSettingsSave }: { locale: Locale; email: string; name: string; page: AdminPageId; threads: SupportThread[]; reservations: Reservation[]; onReply: (threadId: string, text: string) => void; onReservationStatus: (id: string, status: "accepted" | "rejected") => Promise<boolean>; onBroadcast: (title: string, message: string) => void; onExport: () => void; onSettingsSave: (settings: AdminSettings) => void }) {
   const [posts, setPosts] = useState<AdminPost[]>([]);
   const [reports, setReports] = useState<AdminReport[]>([]);
   const [selectedThread, setSelectedThread] = useState("");
@@ -106,6 +106,8 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
   const [settingsSearch, setSettingsSearch] = useState("");
   const [settingsCategory, setSettingsCategory] = useState("all");
   const [sortByPage, setSortByPage] = useState<Partial<Record<AdminPageId, string>>>({});
+  const [databaseCommunity, setDatabaseCommunity] = useState(false);
+  const [databaseReports, setDatabaseReports] = useState(false);
 
   useEffect(() => {
     const saved = read<AdminPost[]>("hf:posts", []);
@@ -119,6 +121,22 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
     setAudit(read<AdminLog[]>(auditKey, []));
     setAnnouncements(read<AdminAnnouncement[]>("hf:admin-announcements", []));
   }, []);
+  useEffect(() => {
+    if (page !== "reports" && page !== "posts") return;
+    let cancelled = false;
+    void Promise.all([fetch("/api/community", { cache: "no-store" }), fetch("/api/admin/reports", { cache: "no-store" })]).then(async ([communityResponse, reportsResponse]) => {
+      if (cancelled) return;
+      if (communityResponse.ok) {
+        const result = await communityResponse.json() as { posts?: Array<{ id: string; author: string; authorId: string; caption: string; image?: string; createdAt: string; likes: string[]; comments: unknown[] }> };
+        if (Array.isArray(result.posts)) { setPosts(result.posts.map((post) => ({ ...post, demo: false }))); setDatabaseCommunity(true); }
+      }
+      if (reportsResponse.ok) {
+        const result = await reportsResponse.json() as { reports?: AdminReport[] };
+        if (Array.isArray(result.reports)) { setReports(result.reports); setDatabaseReports(true); }
+      }
+    }).catch(() => { /* Browser copy remains available if the database is offline. */ });
+    return () => { cancelled = true; };
+  }, [page]);
   const loadDatabasePeople = useCallback(async () => {
     setDatabasePeopleLoading(true);
     setDatabasePeopleError(null);
@@ -155,7 +173,7 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
     return <label className="admin-sort-control"><span>{t(locale, "Sort by")}</span><select value={sortValue(sortPage)} onChange={(event) => setSortValue(sortPage, event.target.value)}>{options.map((option) => <option key={option.value} value={option.value}>{adminSortLabel(locale, option.label)}</option>)}</select></label>;
   };
   const renderSearchControl = (value: string, setValue: (value: string) => void, placeholder: string) => <label className="admin-list-search"><span>{adminLabel(locale, "search")}</span><input type="search" value={value} onChange={(event) => setValue(event.target.value)} placeholder={adminLabel(locale, placeholder)}/></label>;
-  const renderFilterControl = (value: string, setValue: (value: string) => void, options: Array<{ value: string; label: string }>) => <label className="admin-list-filter"><span>{adminLabel(locale, "filter")}</span><select value={value} onChange={(event) => setValue(event.target.value)}>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>;
+  const renderFilterControl = <T extends string,>(value: T, setValue: (value: T) => void, options: Array<{ value: string; label: string }>) => <label className="admin-list-filter"><span>{adminLabel(locale, "filter")}</span><select value={value} onChange={(event) => setValue(event.target.value as T)}>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>;
   const statusOptions = [{ value: "all", label: adminLabel(locale, "allStatuses") }, { value: "pending", label: t(locale, "Pending") }, { value: "accepted", label: t(locale, "Accepted") }, { value: "rejected", label: t(locale, "Rejected") }];
   const roleFilterOptions = [{ value: "all", label: t(locale, "All roles") }, { value: "user", label: t(locale, "User") }, { value: "moderator", label: t(locale, "Moderator") }, { value: "admin", label: t(locale, "Administrator") }];
   const visibleReports = reports.filter((report) => hasAdminQuery(reportSearch, report.reporter, report.postAuthor, report.reason, report.details, report.postId) && (reportReasonFilter === "all" || report.reason === reportReasonFilter));
@@ -182,18 +200,28 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
     setAudit(next); save(auditKey, next);
   }
 
-  function removePost(id: string) {
+  async function removePost(id: string): Promise<boolean> {
+    const target = posts.find((post) => post.id === id);
+    if (databaseCommunity && target?.authorId && /^[0-9a-f-]{36}$/i.test(id)) {
+      const response = await fetch(`/api/community?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!response.ok) return false;
+    }
     const removed = posts.find((post) => post.id === id);
     const next = posts.filter((post) => post.id !== id); setPosts(next); save("hf:posts", next.filter((post) => !post.demo));
     if (removed?.demo) save("hf:hidden-posts", [...new Set([...read<string[]>("hf:hidden-posts", []), id])]);
     logAction("Post removed");
+    return true;
   }
-  function dismissReport(id: string) {
+  async function dismissReport(id: string) {
+    if (databaseReports && /^[0-9a-f-]{36}$/i.test(id)) {
+      const response = await fetch("/api/admin/reports", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status: "dismissed" }) });
+      if (!response.ok) return;
+    }
     const next = reports.filter((report) => report.id !== id); setReports(next); save(reportKey, next); setDetail(null); logAction("Report dismissed");
   }
-  function deleteReportedPost(report: AdminReport) { removePost(report.postId); dismissReport(report.id); }
+  async function deleteReportedPost(report: AdminReport) { if (!await removePost(report.postId)) return; const next = reports.filter((item) => item.id !== report.id); setReports(next); save(reportKey, next); setDetail(null); logAction("Post removed"); }
   function submitReply(event: FormEvent) { event.preventDefault(); if (!activeThread || !reply.trim()) return; onReply(activeThread.id, reply); setReply(""); logAction("Support reply sent"); }
-  function changeBookingStatus(id: string, status: "accepted" | "rejected") { onReservationStatus(id, status); logAction("Booking status updated"); }
+  async function changeBookingStatus(id: string, status: "accepted" | "rejected") { if (await onReservationStatus(id, status)) logAction("Booking status updated"); }
   function updateRole(id: string, role: AdminRole) { setRoles((current) => ({ ...current, [id]: role })); setRoleSaved(false); }
   async function persistRoles() {
     if (databasePeople) {

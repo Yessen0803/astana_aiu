@@ -3,7 +3,7 @@ import type { Reservation, SupportThread } from "@/lib/healthflow-types";
 export type AdminReportSortItem = { createdAt: string; reason: string; reporter: string };
 export type AdminPersonSortItem = { id: string; name: string; role: string; city?: string };
 export type AdminPostSortItem = { createdAt: string; likes?: string[] };
-export type AdminAuditSortItem = { createdAt: string; action: string };
+export type AdminAuditSortItem = { createdAt: string; action: string; actor: string };
 
 const time = (value: string | undefined) => Date.parse(value || "") || 0;
 
