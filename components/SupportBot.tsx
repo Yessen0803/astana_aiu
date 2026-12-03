@@ -7,7 +7,7 @@ type Message = { id: string; role: "user" | "bot"; text: string };
 const replies: Record<Locale, Record<string, string>> = {
   kk: {
     hello: "Сәлем",
-    intro: "HealthFlow AI көмекшісімін. Тамақ, калория, қадам, ұйқы, әдеттер, достар, фото жариялау, бронь немесе баптаулар туралы сұрай бер.",
+    intro: "HealthFlow көмекшісімін. Тамақ, калория, қадам, ұйқы, әдеттер, достар, фото жариялау, бронь немесе баптаулар туралы сұрай бер.",
     nutrition: "Тамақтану бөлімінен ай мен күнді таңда да, таңғы ас, түскі ас және кешкі асқа пайдалы тағам қос. Порция грамы мен калориясы автоматты есептеліп, күндік мақсатпен салыстырылады.",
     calories: "Күндік калория мақсатын Тамақтану бөліміндегі мақсат өрісінен өзгерте аласың. Тағамның калориясы рецепт дерегіне негізделген шамамен мән; мақсаттан асса, күндік көрсеткіш ескерту береді.",
     movement: "Қозғалыс бөлімінде жаттығуды жоспарлап, орындағаныңды белгілей аласың. Қадам санын Бүгін бетінде енгізіп, «Қадамды сақтау» батырмасын бас. Апталық және айлық ритм Прогресс бөлімінде көрінеді.",
@@ -25,7 +25,7 @@ const replies: Record<Locale, Record<string, string>> = {
   },
   ru: {
     hello: "Привет",
-    intro: "Я AI-помощник HealthFlow. Спрашивай про питание, калории, шаги, сон, привычки, друзей, фото, бронирование и настройки.",
+    intro: "Я помощник HealthFlow. Спрашивай про питание, калории, шаги, сон, привычки, друзей, фото, бронирование и настройки.",
     nutrition: "В разделе «Питание» выбери месяц и день, затем добавь полезные блюда на завтрак, обед и ужин. Граммы порции и калории пересчитываются автоматически и сравниваются с дневной целью.",
     calories: "Дневную цель калорий можно изменить в поле цели в разделе «Питание». Калорийность — примерная, по данным рецепта; при превышении цели появится отметка.",
     movement: "В разделе «Движение» запланируй тренировку и отметь её выполнение. Шаги введи на главной странице и нажми «Сохранить шаги». Недельный и месячный ритм смотри в «Прогрессе».",
@@ -43,7 +43,7 @@ const replies: Record<Locale, Record<string, string>> = {
   },
   en: {
     hello: "Hi",
-    intro: "I’m the HealthFlow AI assistant. Ask about meals, calories, steps, sleep, habits, friends, photos, reservations, or settings.",
+    intro: "I’m the HealthFlow assistant. Ask about meals, calories, steps, sleep, habits, friends, photos, reservations, or settings.",
     nutrition: "In Nutrition, choose a month and date, then add healthy breakfast, lunch, and dinner meals. Portion grams and calories update automatically and are compared with your daily target.",
     calories: "Change your daily calorie target in the goal field in Nutrition. Food calories are estimates based on recipe data; the page flags days that go over the target.",
     movement: "Plan a workout and mark it complete in Movement. Enter your steps on the Today page and press Save steps. Check weekly and monthly rhythms in Progress.",
@@ -124,9 +124,9 @@ export default function SupportBot({ locale, name }: { locale: Locale; name: str
   }
 
   const shortcuts = locale === "ru" ? ["Как считать калории?", "Как записать сон?"] : locale === "en" ? ["How do I track calories?", "How do I log sleep?"] : ["Калорияны қалай есептеймін?", "Ұйқыны қалай белгілеймін?"];
-  const title = locale === "ru" ? "AI-чат" : locale === "en" ? "AI chat" : "AI чат";
+  const title = locale === "ru" ? "Помощник" : locale === "en" ? "Assistant" : "Көмекші";
   const firstName = name.trim().split(/\s+/)[0] || name;
   const greeting = `${replies[locale].hello}, ${firstName}! ${replies[locale].intro}`;
 
-  return <div className="support-widget"><button className="support-launch" onClick={() => setOpen(!open)} aria-expanded={open}>✦ {title}</button>{open&&<section className="support-window"><header><div><b>HealthFlow AI</b><small>{locale === "ru" ? "Помощник по приложению" : locale === "en" ? "HealthFlow assistant" : "HealthFlow көмекшісі"}</small></div><button className="icon-button" onClick={() => setOpen(false)} aria-label={t(locale,"Close")}>×</button></header><div className="support-messages" ref={messageBox} aria-live="polite">{messages.length?messages.map(item=><p className={`chat-bubble ${item.role}`} key={item.id}>{item.text}</p>):<p className="chat-bubble bot">{greeting}</p>}</div><div className="support-shortcuts">{shortcuts.map(item=><button key={item} onClick={()=>setDraft(item)}>{item}</button>)}</div><form onSubmit={send}><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder={locale === "ru" ? "Спроси HealthFlow AI…" : locale === "en" ? "Ask HealthFlow AI…" : "HealthFlow AI-дан сұра…"} maxLength={500}/><button type="submit">{t(locale,"Send")}</button></form></section>}</div>;
+  return <div className="support-widget"><button className="support-launch" onClick={() => setOpen(!open)} aria-expanded={open}>✦ {title}</button>{open&&<section className="support-window"><header><div><b>HealthFlow</b><small>{locale === "ru" ? "Помощник по приложению" : locale === "en" ? "HealthFlow assistant" : "HealthFlow көмекшісі"}</small></div><button className="icon-button" onClick={() => setOpen(false)} aria-label={t(locale,"Close")}>×</button></header><div className="support-messages" ref={messageBox} aria-live="polite">{messages.length?messages.map(item=><p className={`chat-bubble ${item.role}`} key={item.id}>{item.text}</p>):<p className="chat-bubble bot">{greeting}</p>}</div><div className="support-shortcuts">{shortcuts.map(item=><button key={item} onClick={()=>setDraft(item)}>{item}</button>)}</div><form onSubmit={send}><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder={locale === "ru" ? "Спроси помощника…" : locale === "en" ? "Ask the assistant…" : "Көмекшіден сұра…"} maxLength={500}/><button type="submit">{t(locale,"Send")}</button></form></section>}</div>;
 }
