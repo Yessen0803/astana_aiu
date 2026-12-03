@@ -155,6 +155,17 @@ export default function HealthFlowApp() {
     setSelectedNotification(null);
     setSelectedFriend(null);
   }, [pathname, ready]);
+  useEffect(() => {
+    if (!ready || !authorized) return;
+    const onAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/");
+    if (isAdmin && !onAdminRoute) {
+      setSelectedNotification(null);
+      setSelectedFriend(null);
+      router.replace("/admin");
+    } else if (!isAdmin && onAdminRoute) {
+      router.replace("/today");
+    }
+  }, [ready, authorized, isAdmin, pathname, router]);
   useEffect(() => { if (!ready) return; const savedDay = read(`hf:day:${focusDate}`, emptyDay()); setDay(savedDay); setStepInput(String(savedDay.steps || 6000)); }, [focusDate, ready]);
   useEffect(() => {
     if (!ready || !authorized || !isSupabaseConfigured()) return;
