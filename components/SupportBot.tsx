@@ -19,7 +19,7 @@ const replies: Record<Locale, Record<string, string>> = {
     restaurants: "Пайдалы ас бөлімінде мейрамхананы таңдап, үстел бронда. Қазір бұл жергілікті демо бронь; төлем қолданбада алынбайды, орынға барғанда жасалады.",
     settings: "Профиль → Баптаулар бөлімінен қазақша, орысша немесе ағылшынша тілді, ақ немесе қара тақырыпты таңдауға болады.",
     notifications: "Жоғарғы жақтағы қоңырауды бассаң, хабарландырулар ашылады. Хабарламаны басқанда толық нұсқасы жеке терезеде көрсетіледі; оқылған деп белгілеуге де болады.",
-    admin: "Әкімші демосын Профиль → Әкімші демосы арқылы ашуға болады. Admin панелінде осы браузердегі қауымдастық жазбаларын өшіріп, жергілікті статистиканы қарай аласың. Бұл әлі сервермен қорғалмаған демо.",
+    admin: "Әкімші кәдімгі email мен құпиясөз арқылы кіреді. Әкімші панелі тек Supabase-та рөлі admin болып белгіленген аккаунтқа ашылады.",
     greeting: "Сәлем",
     fallback: "Мен HealthFlow мүмкіндіктері бойынша көмектесемін. Мысалы: «калорияны қалай есептеймін?», «қадамды қайда жазамын?», «ұйқыны қалай белгілеймін?», «суретті қалай саламын?» деп сұра."
   },
@@ -37,7 +37,7 @@ const replies: Record<Locale, Record<string, string>> = {
     restaurants: "В разделе «Полезная еда» выбери ресторан и забронируй столик. Сейчас это локальное демо-бронирование; оплата в приложении не проходит, рассчитаться можно в заведении.",
     settings: "Открой «Профиль» → «Настройки», чтобы выбрать русский, казахский или английский язык, а также светлую или тёмную тему.",
     notifications: "Нажми колокольчик сверху, чтобы открыть уведомления. Нажатие на сообщение открывает полный текст в отдельном окне; там же его можно отметить прочитанным.",
-    admin: "Демо администратора можно открыть в «Профиле» через пункт админ-демо. Панель позволяет удалять публикации и смотреть локальную статистику. Пока это демо без защиты сервером.",
+    admin: "Администратор входит по email и паролю через обычную форму входа. Панель доступна только аккаунту с ролью admin в Supabase.",
     greeting: "Привет",
     fallback: "Я помогаю с функциями HealthFlow. Например, спроси: «как считать калории?», «где записать шаги?», «как отметить сон?» или «как загрузить фото?»."
   },
@@ -55,7 +55,7 @@ const replies: Record<Locale, Record<string, string>> = {
     restaurants: "In Healthy food, choose a restaurant and reserve a table. Reservations are currently a local demo; payment is not processed in the app and happens at the venue.",
     settings: "Open Profile → Settings to choose Kazakh, Russian, or English, and switch between light and dark themes.",
     notifications: "Click the bell at the top to open notifications. Clicking a message opens its full content in a separate window, where you can also mark it as read.",
-    admin: "Open the admin demo from Profile → Admin demo. The panel can remove community posts and show local stats. It is currently a browser demo without server security.",
+    admin: "Administrators sign in with email and password using the regular sign-in form. The admin panel is available only to accounts whose Supabase role is admin.",
     greeting: "Hi",
     fallback: "I can help with HealthFlow features. Try asking: “how do I track calories?”, “where do I enter steps?”, “how do I log sleep?”, or “how do I upload a photo?”"
   }

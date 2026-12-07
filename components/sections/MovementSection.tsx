@@ -1,14 +1,14 @@
 import type { FormEvent } from "react";
 import AppIcon from "@/components/AppIcon";
 import { PageIntro } from "@/components/sections/PageIntro";
-import { workoutLibrary } from "@/lib/healthflow-app";
-import type { Activity } from "@/lib/healthflow-types";
+import type { Activity, ActivityCatalogItem } from "@/lib/healthflow-types";
 import { recommendActivity, type ActivityContext, type ActivityTrainingRecord } from "@/lib/activity-recommender";
 import { t, type HealthView, type Locale } from "@/lib/healthflow";
+import { useWellnessPreferences } from "@/lib/wellness-preferences";
 
 export function MovementView({
   locale, planned, done, activities, trainingData, activityContext, activitiesFromDatabase, customWorkout,
-  setCustomWorkout, onPlan, onDone, onNavigate,
+  setCustomWorkout, onPlan, onDone, onNavigate, activityCatalog, catalogStatus,
 }: {
   locale: Locale;
   planned: string[];
@@ -22,6 +22,8 @@ export function MovementView({
   onPlan: (name: string) => void;
   onDone: (name: string) => void;
   onNavigate: (view: HealthView) => void;
+  activityCatalog: ActivityCatalogItem[];
+  catalogStatus: "loading" | "ready" | "error";
 }) {
   function addCustom(event: FormEvent) {
     event.preventDefault();
@@ -33,6 +35,8 @@ export function MovementView({
 
   const history = activities.slice(0, 8);
   const recommendation = recommendActivity(trainingData, activityContext, done);
+  const wellness = useWellnessPreferences();
+  const orderedWorkoutLibrary = [...activityCatalog].sort((left, right) => wellness.activityLevel === "light" ? left.minutes - right.minutes : wellness.activityLevel === "active" ? right.minutes - left.minutes : 0);
   const text = (kk: string, ru: string, en: string) => locale === "kk" ? kk : locale === "ru" ? ru : en;
 
   return <>
@@ -47,6 +51,8 @@ export function MovementView({
       <span><AppIcon name="movement"/></span>
     </section>
 
+    <p className="inline-message wellness-level-note">{wellness.activityLevel === "light" ? text("Жеңіл деңгей таңдалды: қысқа жаттығулар алдымен көрсетіледі.", "Выбран лёгкий уровень: сначала показаны короткие занятия.", "Light level selected: shorter activities appear first.") : wellness.activityLevel === "active" ? text("Белсенді деңгей таңдалды: ұзақ жаттығулар алдымен көрсетіледі.", "Выбран активный уровень: сначала показаны более длительные занятия.", "Active level selected: longer activities appear first.") : text("Орташа деңгей таңдалды: жаттығулар әдеттегі ретпен көрсетіледі.", "Выбран средний уровень: занятия показаны в обычном порядке.", "Moderate level selected: activities use the standard order.")}</p>
+
     <section className="panel ml-recommendation-panel">
       <div className="panel-heading">
         <div>
@@ -57,12 +63,17 @@ export function MovementView({
         <span className="status-chip">{text("Жеке ұсыныс", "Персональный совет", "Personal suggestion")}</span>
       </div>
       {recommendation.status === "ready" ? <div className="ml-recommendation-result">
-        <span className="panel-icon"><AppIcon name={workoutLibrary.find((item) => item.name === recommendation.activityName)?.icon || "movement"}/></span>
+        <span className="panel-icon"><AppIcon name={activityCatalog.find((item) => item.name === recommendation.activityName)?.icon || "movement"}/></span>
         <div><b>{t(locale, recommendation.activityName)}</b><small>{text("Соңғы белсенділіктеріңе сай таңдалды", "Подобрано по твоим последним занятиям", "Picked to match your recent activities")}</small></div>
         <button className="button primary small" type="button" onClick={() => onPlan(recommendation.activityName)} disabled={planned.includes(recommendation.activityName)}>{planned.includes(recommendation.activityName) ? text("Жоспарда бар", "Уже в плане", "Already planned") : text("Жоспарға қосу", "Добавить в план", "Add to plan")}</button>
       </div> : <div className="ml-recommendation-empty">
         <span className="panel-icon"><AppIcon name="chart"/></span>
-        <p>{text("Жеке ұсыныс алу үшін әртүрлі жаттығуларды бірнеше рет белгілеп көр.", "Чтобы получить личный совет, отметь несколько разных занятий.", "Mark a few different activities to get a suggestion tailored to you.")}</p>
+        <div className="ml-recommendation-progress">
+          <b>{text("Дерек жиналып жатыр", "Собираем данные", "Collecting activity data")}</b>
+          <small>{text(`Аяқталған жаттығу: ${recommendation.sampleCount}/3 · түрі: ${recommendation.activityKinds}/2`, `Завершено занятий: ${recommendation.sampleCount}/3 · вида: ${recommendation.activityKinds}/2`, `Completed activities: ${recommendation.sampleCount}/3 · types: ${recommendation.activityKinds}/2`)}</small>
+          <p>{text("Жаттығуды жоспарға қосып, орындаған соң «Орындалды» деп белгіле. Кемінде 3 аяқталған жаттығудың 2 түрі болғанда, ұсыныс қадам, ұйқы, көңіл күй және аптаның күніне қарай есептеледі.", "Добавь занятие в план и после выполнения нажми «Выполнено». Когда будет минимум 3 завершённых занятия двух видов, совет будет учитывать шаги, сон, настроение и день недели.", "Add an activity to your plan and mark it complete afterward. With at least 3 completed sessions across 2 activity types, the suggestion uses steps, sleep, mood, and weekday.")}</p>
+          <button className="button secondary small" type="button" onClick={() => onNavigate("planning")}>{text("Жоспарға өту", "Перейти к плану", "Go to plan")}</button>
+        </div>
       </div>}
     </section>
 
@@ -70,8 +81,9 @@ export function MovementView({
       <div><span className="eyebrow">{t(locale, "Choose your pace")}</span><h2>{t(locale, "Activities")}</h2></div>
       <button className="text-button" onClick={() => onNavigate("planning")}>{t(locale, "Open plan")} <AppIcon name="↗"/></button>
     </div>
+    {!activityCatalog.length && <p className="inline-message" role="status">{catalogStatus === "loading" ? text("Белсенділіктер жүктеліп жатыр…", "Загружаем активности…", "Loading activities…") : text("Белсенділік тізімін Supabase-тан жүктеу мүмкін болмады. Каталог миграциясын тексер.", "Не удалось загрузить активности из Supabase. Проверь миграцию каталога.", "Could not load activities from Supabase. Check the catalog migration.")}</p>}
     <div className="workout-grid">
-      {workoutLibrary.map((item) => <article className="workout-card" key={item.name}>
+      {orderedWorkoutLibrary.map((item) => <article className="workout-card" key={item.name}>
         <span className="workout-art"><AppIcon name={item.icon}/></span>
         <small>{t(locale, item.type)}</small>
         <h3>{t(locale, item.name)}</h3>

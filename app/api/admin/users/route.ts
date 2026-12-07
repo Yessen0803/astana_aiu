@@ -60,14 +60,16 @@ export async function PATCH(request: Request) {
     return Response.json({ error: "You cannot change your own role here." }, { status: 400 });
   }
 
-  const { data, error } = await context.supabase
-    .from("profiles")
-    .update({ role })
-    .eq("id", userId)
-    .select("id,display_name,city,role,created_at")
-    .maybeSingle();
-  if (error) return Response.json({ error: "Could not update role." }, { status: 500 });
-  if (!data) return Response.json({ error: "User was not found." }, { status: 404 });
-
+  const { data: changed, error: updateError } = await context.supabase.rpc("admin_set_profile_role", {
+    p_target_user_id: userId,
+    p_target_role: role,
+  });
+  if (updateError) {
+    const status = updateError.code === "42501" ? 403 : updateError.code === "PGRST202" ? 503 : 500;
+    return Response.json({ error: status === 503 ? "Run the role-security migration first." : "Could not update role." }, { status });
+  }
+  if (!changed) return Response.json({ error: "User was not found." }, { status: 404 });
+  const { data, error } = await context.supabase.from("profiles").select("id,display_name,city,role,created_at").eq("id", userId).maybeSingle();
+  if (error || !data) return Response.json({ error: "Role changed but profile could not be reloaded." }, { status: 500 });
   return Response.json({ user: data }, { headers: { "Cache-Control": "private, no-store" } });
 }

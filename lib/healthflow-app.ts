@@ -1,11 +1,6 @@
 import { localDayKey, type Locale } from "@/lib/healthflow";
 import type { DayData, Friend, Habit } from "@/lib/healthflow-types";
 
-export const workoutLibrary = [
-  { name: "Жаяу жүріс", icon: "movement", minutes: 30, type: "Cardio" }, { name: "Йога", icon: "yoga", minutes: 25, type: "Yoga" },
-  { name: "Күш жаттығуы", icon: "movement", minutes: 40, type: "Strength" }, { name: "Би", icon: "movement", minutes: 35, type: "Dance" },
-  { name: "Созылу", icon: "yoga", minutes: 15, type: "Mobility" }, { name: "Жеңіл жүгіру", icon: "movement", minutes: 25, type: "Cardio" },
-];
 export const defaultHabits: Habit[] = [
   { id: "water-habit", title: "Су ішу", icon: "water" }, { id: "fresh-air", title: "Таза ауаға шығу", icon: "care" },
   { id: "stretch", title: "5 минут созылу", icon: "yoga" }, { id: "sleep-routine", title: "Ұйқы режимін сақтау", icon: "sleep" },
@@ -17,6 +12,7 @@ export const restaurants = [
   { id: "fresh-corner", name: "Fresh Corner", type: "Смузи және жеңіл ас", area: "Байқоңыр ауданы", price: "1 800 ₸ бастап", icon: "bowl", tint: "lavender", hours: "08:00–20:00" },
   { id: "grain-table", name: "Grain Table", type: "Дәнді дақылдар · салат", area: "Сарыарқа ауданы", price: "2 500 ₸ бастап", icon: "bowl", tint: "blue", hours: "11:00–22:00" },
 ];
+// Kept for the admin panel's local fallback only; the Friends page loads Supabase profiles.
 export const demoFriends: Friend[] = [
   { id: "f-madina", name: "Мадина С.", city: "Астана", bio: "Таңғы серуен мен йоганы жақсы көремін", sessions: 24, points: 840, color: "#e8bc9d" },
   { id: "f-nurzhan", name: "Нұржан А.", city: "Астана", bio: "Аптасына үш рет қозғалысқа уақыт бөлемін", sessions: 18, points: 620, color: "#a7c4b3" },
@@ -26,7 +22,7 @@ export const todayKey = () => localDayKey(new Date());
 export const emptyDay = (): DayData => ({ steps: 0, water: 0, completedHabits: [], planned: [], done: [], mood: "", sleepStart: "22:30", sleepEnd: "07:00", careDone: [], note: "" });
 export function read<T>(key: string, fallback: T): T { try { const value = localStorage.getItem(key); return value ? JSON.parse(value) as T : fallback; } catch { return fallback; } }
 export function save(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } }
-export type ProfileData = { name?: string; bio?: string; photo?: string; instagram?: string; tiktok?: string };
+export type ProfileData = { name?: string; bio?: string; photo?: string; instagram?: string; tiktok?: string; isPublic?: boolean };
 export function saveProfileData(patch: ProfileData) {
   return save("hf:profile", { ...read<ProfileData>("hf:profile", {}), ...patch });
 }

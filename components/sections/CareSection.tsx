@@ -3,7 +3,6 @@ import AppIcon from "@/components/AppIcon";
 import { PageIntro } from "@/components/sections/PageIntro";
 import type { DayData } from "@/lib/healthflow-types";
 import { read, careItems, sleepMinutes, formatSleepDuration } from "@/lib/healthflow-app";
-import { recipes } from "@/data/requests";
 import { formatDate, formatWeekday, localDayKey, t, type Locale } from "@/lib/healthflow";
 
 export function CareView({ locale, day, focusDate, onDate, onDay }: { locale: Locale; day: DayData; focusDate: string; onDate: (date: string) => void; onDay: (patch: Partial<DayData>) => void }) {

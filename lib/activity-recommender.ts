@@ -10,7 +10,7 @@ export type ActivityTrainingRecord = Activity & {
 export type ActivityContext = Pick<ActivityTrainingRecord, "date" | "steps" | "sleepStart" | "sleepEnd" | "mood">;
 
 export type ActivityRecommendation =
-  | { status: "collecting"; sampleCount: number }
+  | { status: "collecting"; sampleCount: number; activityKinds: number }
   | { status: "ready"; activityName: string; voteShare: number; neighbors: number };
 
 export function trainingRecordFromDay(activity: Activity, day: DayData): ActivityTrainingRecord {
@@ -70,7 +70,9 @@ export function recommendActivity(
 ): ActivityRecommendation {
   const examples = records.filter((record) => record.name.trim() && record.date);
   const distinctActivities = new Set(examples.map((record) => record.name));
-  if (examples.length < 3 || distinctActivities.size < 2) return { status: "collecting", sampleCount: examples.length };
+  if (examples.length < 3 || distinctActivities.size < 2) {
+    return { status: "collecting", sampleCount: examples.length, activityKinds: distinctActivities.size };
+  }
 
   const target = features(context);
   const candidates = examples

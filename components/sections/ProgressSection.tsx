@@ -1,12 +1,12 @@
 import { useState } from "react";
 import type { DayData } from "@/lib/healthflow-types";
-import { recipes } from "@/data/requests";
+import type { Recipe } from "@/data/requests";
 import AppIcon from "@/components/AppIcon";
 import { PageIntro } from "@/components/sections/PageIntro";
 import { read, todayKey, sleepMinutes, formatSleepDuration } from "@/lib/healthflow-app";
 import { formatDate, formatWeekday, localDayKey, t, type HealthView, type Locale } from "@/lib/healthflow";
 
-export function ProgressView({ locale, stats, focusDate, onNavigate }: { locale: Locale; stats: { activities: number; streak: number; steps: number; meals: number; visits: number; points: number; activeDays: number; week: number }; focusDate: string; onNavigate: (view: HealthView) => void }) {
+export function ProgressView({ locale, stats, focusDate, onNavigate, recipes }: { locale: Locale; stats: { activities: number; streak: number; steps: number; meals: number; visits: number; points: number; activeDays: number; week: number }; focusDate: string; onNavigate: (view: HealthView) => void; recipes: Recipe[] }) {
   const [range, setRange] = useState<"week" | "month">("week");
   const selected = new Date(focusDate + "T12:00:00");
   const days = Array.from({ length: range === "week" ? 7 : new Date(selected.getFullYear(), selected.getMonth() + 1, 0).getDate() }, (_, index) => {

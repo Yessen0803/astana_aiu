@@ -1,28 +1,8 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import type { Locale } from "@/lib/healthflow";
-
-type ActivityLevel = "light" | "moderate" | "active";
-type WellnessSettings = {
-  goals: string[];
-  activityLevel: ActivityLevel;
-  vegetarian: boolean;
-  lactoseFree: boolean;
-  allergies: string;
-};
-
-const STORAGE_KEY = "hf:wellness-settings";
-const DEFAULT_SNAPSHOT = JSON.stringify({
-  goals: [], activityLevel: "moderate", vegetarian: false, lactoseFree: false, allergies: "",
-});
-const defaults: WellnessSettings = {
-  goals: [],
-  activityLevel: "moderate",
-  vegetarian: false,
-  lactoseFree: false,
-  allergies: "",
-};
+import { saveWellnessPreferences, useWellnessPreferences, type ActivityLevel } from "@/lib/wellness-preferences";
 
 const copy = {
   kk: {
@@ -83,50 +63,14 @@ const copy = {
 
 const goalIds = ["movement", "balanced-food", "sleep", "water", "care"];
 
-function subscribe(callback: () => void) {
-  window.addEventListener("storage", callback);
-  window.addEventListener("hf:wellness-preferences-change", callback);
-  return () => {
-    window.removeEventListener("storage", callback);
-    window.removeEventListener("hf:wellness-preferences-change", callback);
-  };
-}
-
-function getSnapshot() {
-  try { return localStorage.getItem(STORAGE_KEY) || DEFAULT_SNAPSHOT; }
-  catch { return DEFAULT_SNAPSHOT; }
-}
-
-function parseSnapshot(snapshot: string): WellnessSettings {
-  try {
-    const parsed = JSON.parse(snapshot) as Partial<WellnessSettings>;
-    return {
-      ...defaults,
-      ...parsed,
-      goals: Array.isArray(parsed.goals) ? parsed.goals.filter((goal) => goalIds.includes(goal)) : [],
-      activityLevel: parsed.activityLevel === "light" || parsed.activityLevel === "active" ? parsed.activityLevel : "moderate",
-      vegetarian: Boolean(parsed.vegetarian),
-      lactoseFree: Boolean(parsed.lactoseFree),
-      allergies: typeof parsed.allergies === "string" ? parsed.allergies : "",
-    };
-  } catch { return defaults; }
-}
-
 export default function WellnessPreferences({ locale }: { locale: Locale }) {
   const labels = copy[locale];
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => DEFAULT_SNAPSHOT);
-  const settings = parseSnapshot(snapshot);
+  const settings = useWellnessPreferences();
   const [status, setStatus] = useState("");
 
-  function updateSettings(patch: Partial<WellnessSettings>) {
+  function updateSettings(patch: Partial<typeof settings>) {
     const next = { ...settings, ...patch };
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      window.dispatchEvent(new Event("hf:wellness-preferences-change"));
-      setStatus(labels.saved);
-    } catch {
-      setStatus(labels.error);
-    }
+    setStatus(saveWellnessPreferences(next) ? labels.saved : labels.error);
   }
 
   function toggleGoal(goal: string) {

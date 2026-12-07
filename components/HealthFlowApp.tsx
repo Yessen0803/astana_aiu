@@ -12,15 +12,15 @@ import { SupportPage } from "@/components/sections/SupportSection";
 import { AdminView, adminNavigation, type AdminPageId } from "@/components/sections/AdminSection";
 import { RestaurantView } from "@/components/sections/RestaurantSection";
 import { ProfileEditPage, ProfileView } from "@/components/sections/ProfileSection";
-import type { Activity, DayData, Friend, Habit, HealthNotification, Reservation, SupportMessage, SupportThread } from "@/lib/healthflow-types";
-import { defaultHabits, demoFriends, emptyDay, formatSleepDuration, initials, normalizeSocialLink, read, restaurants, save, saveProfileData, sleepMinutes, todayKey, workoutLibrary } from "@/lib/healthflow-app";
+import type { Activity, ActivityCatalogItem, DayData, Friend, Habit, HealthNotification, Reservation, SupportMessage, SupportThread } from "@/lib/healthflow-types";
+import { defaultHabits, emptyDay, formatSleepDuration, initials, normalizeSocialLink, read, restaurants, save, saveProfileData, sleepMinutes, todayKey } from "@/lib/healthflow-app";
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import Image from "next/image";
 import AppIcon from "@/components/AppIcon";
 import Board from "@/components/Board";
-import { recipes } from "@/data/requests";
+import type { Recipe } from "@/data/requests";
 import AchievementGrid from "@/components/AchievementGrid";
 import CommunityFeed from "@/components/CommunityFeed";
 import { trainingRecordFromDay, type ActivityContext, type ActivityTrainingRecord } from "@/lib/activity-recommender";
@@ -70,10 +70,14 @@ export default function HealthFlowApp() {
   const [customWorkout, setCustomWorkout] = useState("");
   const [stepInput, setStepInput] = useState("6000");
   const [profilePhoto, setProfilePhoto] = useState("");
+  const [profilePublic, setProfilePublic] = useState(false);
   const [instagram, setInstagram] = useState("");
   const [tiktok, setTiktok] = useState("");
   const [accountEmail, setAccountEmail] = useState("");
   const [backendUserId, setBackendUserId] = useState("");
+  const [mealCatalog, setMealCatalog] = useState<Recipe[]>([]);
+  const [activityCatalog, setActivityCatalog] = useState<ActivityCatalogItem[]>([]);
+  const [catalogStatus, setCatalogStatus] = useState<"loading" | "ready" | "error">("loading");
   const persistMealPlanToBackend = useCallback((plan: { date: string; slot: "breakfast" | "lunch" | "dinner"; meal?: { recipeId: string; servings: number } }) => {
     if (!backendUserId) return;
     const request = plan.meal
@@ -86,7 +90,9 @@ export default function HealthFlowApp() {
   const [activities, setActivities] = useState<Activity[]>([]);
   const [activityTrainingData, setActivityTrainingData] = useState<ActivityTrainingRecord[]>([]);
   const [activitiesFromDatabase, setActivitiesFromDatabase] = useState(false);
-  const [friends, setFriends] = useState<Friend[]>(demoFriends);
+  const [friends, setFriends] = useState<Friend[]>([]);
+  const [friendsConnected, setFriendsConnected] = useState(false);
+  const [friendSearchResults, setFriendSearchResults] = useState<Friend[]>([]);
   const [friendQuery, setFriendQuery] = useState("");
   const [selectedFriend, setSelectedFriend] = useState<Friend | null>(null);
   const [reservations, setReservations] = useState<Reservation[]>([]);
@@ -94,7 +100,6 @@ export default function HealthFlowApp() {
   const [toast, setToast] = useState("");
   const [notifications, setNotifications] = useState<HealthNotification[]>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [roleSwitcherOpen, setRoleSwitcherOpen] = useState(false);
   const [selectedNotification, setSelectedNotification] = useState<HealthNotification | null>(null);
   const [supportThreads, setSupportThreads] = useState<SupportThread[]>([]);
   const [supportDraft, setSupportDraft] = useState("");
@@ -102,21 +107,41 @@ export default function HealthFlowApp() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const profile = read<{ name?: string; bio?: string; photo?: string; instagram?: string; tiktok?: string }>("hf:profile", {});
+    const profile = read<{ name?: string; bio?: string; photo?: string; instagram?: string; tiktok?: string; isPublic?: boolean }>("hf:profile", {});
     setLocale(read<Locale>("hf:locale", "kk")); setTheme(read<Theme>("hf:theme", "light"));
-    setName(profile.name || "Есен Абдукарим"); setBio(profile.bio || "Өз қарқыныммен, күн сайын жақсырақ."); setProfilePhoto(profile.photo || ""); setInstagram(profile.instagram || ""); setTiktok(profile.tiktok || "");
+    setName(profile.name || "Есен Абдукарим"); setBio(profile.bio || "Өз қарқыныммен, күн сайын жақсырақ."); setProfilePhoto(profile.photo || ""); setInstagram(profile.instagram || ""); setTiktok(profile.tiktok || ""); setProfilePublic(profile.isPublic || false);
     setCity(read("hf:city-name", "Астана")); setHabits(read("hf:habits", defaultHabits));
-    const account = read<{ email?: string; role?: string } | null>("hf:account", null);
+    let account = read<{ email?: string; role?: string } | null>("hf:account", null);
+    const isOldDemoAdmin = account?.email?.toLowerCase() === "admin@healthflow.local";
+    if (isOldDemoAdmin) {
+      account = null;
+      save("hf:account", null);
+      const cleanProfile = { name: "Есен Абдукарим", bio: "Өз қарқыныммен, күн сайын жақсырақ." };
+      save("hf:profile", cleanProfile);
+      setName(cleanProfile.name); setBio(cleanProfile.bio); setProfilePhoto("");
+    }
     const guestAccess = read<boolean>("hf:guest-access", false);
-    setAccountEmail(account?.email || ""); setIsAdmin(account?.role === "admin"); setAuthorized(Boolean(account?.email || guestAccess));
+    setAccountEmail(account?.email || ""); setIsAdmin(false); setAuthorized(Boolean((account?.email && account.role !== "admin") || guestAccess));
     setNotifications(read<HealthNotification[]>("hf:notifications", []));
     setSupportThreads(read<SupportThread[]>("hf:support-inbox", []));
     setAdminSettings({ stepGoal: 8000, waterGoal: 2000, communityEnabled: true, ...read<Partial<{ stepGoal: number; waterGoal: number; communityEnabled: boolean }>>("hf:admin-settings", {}) });
     const savedActivities = read<Activity[]>("hf:activity-log", []);
     setActivities(savedActivities);
     setActivityTrainingData(savedActivities.map((activity) => trainingRecordFromDay(activity, read(`hf:day:${activity.date}`, emptyDay()))));
-    setFriends(read("hf:friends", demoFriends)); setReservations(read("hf:reservations", []));
+    setFriends([]); setReservations(read("hf:reservations", []));
     setReady(true);
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/catalog", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Catalogs are unavailable");
+      const result = await response.json() as { meals?: Recipe[]; activities?: ActivityCatalogItem[] };
+      if (cancelled) return;
+      setMealCatalog(Array.isArray(result.meals) ? result.meals : []);
+      setActivityCatalog(Array.isArray(result.activities) ? result.activities : []);
+      setCatalogStatus("ready");
+    }).catch(() => { if (!cancelled) setCatalogStatus("error"); });
+    return () => { cancelled = true; };
   }, []);
   useEffect(() => {
     if (!ready || !isSupabaseConfigured()) return;
@@ -134,15 +159,15 @@ export default function HealthFlowApp() {
         if (!user || cancelled) return;
         setBackendUserId(user.id);
         const response = await fetch("/api/profile", { cache: "no-store" });
-        const result = response.ok ? await response.json() as { profile?: { display_name?: string; city?: string; bio?: string; role?: string; instagram?: string; tiktok?: string } | null } : null;
+        const result = response.ok ? await response.json() as { profile?: { display_name?: string; city?: string; bio?: string; role?: string; instagram?: string; tiktok?: string; avatar_data?: string | null; is_public?: boolean } | null } : null;
         if (cancelled) return;
         const profile = result?.profile;
         const restoredName = profile?.display_name || String(user.user_metadata.display_name || "HealthFlow user");
         const restoredCity = profile?.city || String(user.user_metadata.city || "Астана");
-        setName(restoredName); setCity(restoredCity); setBio(profile?.bio || ""); setInstagram(profile?.instagram || ""); setTiktok(profile?.tiktok || "");
+        setName(restoredName); setCity(restoredCity); setBio(profile?.bio || ""); setInstagram(profile?.instagram || ""); setTiktok(profile?.tiktok || ""); setProfilePhoto(profile?.avatar_data || ""); setProfilePublic(Boolean(profile?.is_public));
         setAccountEmail(user.email || ""); setIsAdmin(profile?.role === "admin");
         save("hf:account", { email: user.email || "", role: profile?.role || "user" });
-        save("hf:profile", { name: restoredName, city: restoredCity, bio: profile?.bio || "", instagram: profile?.instagram || "", tiktok: profile?.tiktok || "" });
+        save("hf:profile", { name: restoredName, city: restoredCity, bio: profile?.bio || "", photo: profile?.avatar_data || "", instagram: profile?.instagram || "", tiktok: profile?.tiktok || "", isPublic: Boolean(profile?.is_public) });
         save("hf:guest-access", false); setAuthorized(true);
       } catch { /* Keep the local demo entry flow available while offline. */ }
     }
@@ -210,6 +235,7 @@ export default function HealthFlowApp() {
         if (cancelled || !Array.isArray(result.activities)) return;
         if (syncFailed && result.activities.length === 0) {
           setActivities(localActivities);
+          setActivityTrainingData(localActivities.map((activity) => trainingRecordFromDay(activity, read(`hf:day:${activity.date}`, emptyDay()))));
           setActivitiesFromDatabase(false);
           return;
         }
@@ -218,7 +244,11 @@ export default function HealthFlowApp() {
         setActivitiesFromDatabase(true);
         save("hf:activity-log", result.activities);
       } catch {
-        if (!cancelled) setActivities(localActivities);
+        if (!cancelled) {
+          setActivities(localActivities);
+          setActivityTrainingData(localActivities.map((activity) => trainingRecordFromDay(activity, read(`hf:day:${activity.date}`, emptyDay()))));
+          setActivitiesFromDatabase(false);
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -272,6 +302,32 @@ export default function HealthFlowApp() {
     })();
     return () => { cancelled = true; };
   }, [ready, authorized, backendUserId]);
+  useEffect(() => {
+    if (!ready || !authorized || !backendUserId) { setFriendsConnected(false); setFriendSearchResults([]); return; }
+    let cancelled = false;
+    void fetch("/api/friends", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Friend list could not be loaded");
+      const result = await response.json() as { friends?: Friend[] };
+      if (cancelled || !Array.isArray(result.friends)) return;
+      setFriends(result.friends.filter((friend) => friend.connectionStatus !== "blocked"));
+      setFriendsConnected(true);
+    }).catch(() => { if (!cancelled) setFriendsConnected(false); });
+    return () => { cancelled = true; };
+  }, [ready, authorized, backendUserId]);
+  useEffect(() => {
+    if (!friendsConnected || !backendUserId || (friendQuery.trim().length > 0 && friendQuery.trim().length < 2)) { setFriendSearchResults([]); return; }
+    let cancelled = false;
+    const query = friendQuery.trim();
+    const endpoint = query ? `/api/friends?q=${encodeURIComponent(query)}` : "/api/friends?directory=true";
+    const timer = window.setTimeout(() => {
+      void fetch(endpoint, { cache: "no-store" }).then(async (response) => {
+        if (!response.ok) throw new Error("Profile search failed");
+        const result = await response.json() as { users?: Friend[] };
+        if (!cancelled) setFriendSearchResults(Array.isArray(result.users) ? result.users : []);
+      }).catch(() => { if (!cancelled) setFriendSearchResults([]); });
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [friendsConnected, backendUserId, friendQuery]);
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 2600); return () => window.clearTimeout(timer); }, [toast]);
   useEffect(() => { document.documentElement.lang = locale === "kk" ? "kk" : locale; }, [locale]);
   useEffect(() => {
@@ -351,11 +407,17 @@ export default function HealthFlowApp() {
     if (backendUserId) void fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: item.id, title, body: message, icon }) }).then(async (response) => { if (!response.ok) throw new Error("Notification sync failed"); const result = await response.json() as { notification?: HealthNotification }; if (!result.notification) return; setNotifications((current) => { const updated = current.map((row) => row.id === item.id ? result.notification! : row); save("hf:notifications", updated); return updated; }); }).catch(() => setToast(t(locale, "Notification saved on this device; server sync failed.")));
     setToast(`${title} · ${message}`);
   }
-  function sendAdminAnnouncement(title: string, message: string) {
+  async function sendAdminAnnouncement(title: string, message: string): Promise<boolean> {
     const item: HealthNotification = { id: `announcement-${Date.now()}`, title, message, icon: "notifications", createdAt: new Date().toISOString(), read: false };
+    if (backendUserId && isAdmin) {
+      try {
+        const response = await fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ broadcast: true, client_id: item.id, title, body: message, icon: item.icon }) });
+        if (!response.ok) throw new Error("Announcement sync failed");
+      } catch { setToast(t(locale, "Announcement could not be sent to all accounts.")); return false; }
+    }
     setNotifications((current) => { const updated = [item, ...current].slice(0, 40); save("hf:notifications", updated); return updated; });
-    if (backendUserId && isAdmin) void fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ broadcast: true, client_id: item.id, title, body: message, icon: item.icon }) }).then((response) => { if (!response.ok) throw new Error("Announcement sync failed"); }).catch(() => setToast(t(locale, "Announcement could not be sent to all accounts.")));
     setToast(t(locale, "Announcement sent"));
+    return true;
   }
   const supportThreadId = backendUserId || (accountEmail ? accountEmail.toLocaleLowerCase() : "guest:local");
   const currentSupportThread = supportThreads.find((thread) => thread.id === supportThreadId) ?? { id: supportThreadId, name, email: accountEmail, messages: [] };
@@ -437,39 +499,37 @@ export default function HealthFlowApp() {
   }
   function completeActivity(activityName: string) {
     if (day.done.includes(activityName)) return;
-    updateDay({ done: [...day.done, activityName] }); addActivity(activityName, workoutLibrary.find((item) => item.name === activityName)?.minutes || 30);
+    updateDay({ done: [...day.done, activityName] }); addActivity(activityName, activityCatalog.find((item) => item.name === activityName)?.minutes || 30);
   }
   function toggleHabit(id: string) { const next = day.completedHabits.includes(id) ? day.completedHabits.filter((item) => item !== id) : [...day.completedHabits, id]; updateDay({ completedHabits: next }); }
   function addHabit(event: FormEvent) { event.preventDefault(); const title = customHabit.trim(); if (!title) return; const next = [...habits, { id: `habit-${Date.now()}`, title, icon: "trophy" }]; setHabits(next); save("hf:habits", next); setCustomHabit(""); setToast("Әдет қосылды"); }
-  async function persistProfileToBackend(profile: { name: string; city: string; bio: string; instagram: string; tiktok: string }) {
+  async function persistProfileToBackend(profile: { name: string; city: string; bio: string; instagram: string; tiktok: string; photo?: string; isPublic?: boolean }) {
     const supabase = createSupabaseBrowserClient();
     if (!supabase) return;
     const { data } = await supabase.auth.getSession();
     if (!data.session) return;
-    const response = await fetch("/api/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display_name: profile.name, city: profile.city, bio: profile.bio, instagram: profile.instagram, tiktok: profile.tiktok }) });
+    const response = await fetch("/api/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display_name: profile.name, city: profile.city, bio: profile.bio, instagram: profile.instagram, tiktok: profile.tiktok, avatar_data: profile.photo, is_public: profile.isPublic }) });
     if (!response.ok) throw new Error("Profile sync failed");
   }
-  function saveProfile() { const ok = saveProfileData({ name, bio, photo: profilePhoto, instagram, tiktok }); setToast(ok ? "Профиль сақталды" : "Сақтау орны толды"); if (ok) void persistProfileToBackend({ name, city, bio, instagram, tiktok }).catch(() => setToast(t(locale, "Profile saved on this device; server sync failed."))); }
+  function saveProfile() { const ok = saveProfileData({ name, bio, photo: profilePhoto, instagram, tiktok, isPublic: profilePublic }); setToast(ok ? "Профиль сақталды" : "Сақтау орны толды"); if (ok && backendUserId) void persistProfileToBackend({ name, city, bio, instagram, tiktok, photo: profilePhoto, isPublic: profilePublic }).catch(() => setToast(t(locale, "Profile saved on this device; server sync failed."))); }
   async function saveSocialLinks() {
     const nextInstagram = normalizeSocialLink(instagram, "instagram.com");
     const nextTiktok = normalizeSocialLink(tiktok, "tiktok.com");
     if (nextInstagram === null || nextTiktok === null) { setToast(t(locale, "Enter valid Instagram and TikTok URLs")); return; }
     setInstagram(nextInstagram); setTiktok(nextTiktok);
-    const ok = saveProfileData({ name, bio, photo: profilePhoto, instagram: nextInstagram, tiktok: nextTiktok });
-    if (ok) { try { await persistProfileToBackend({ name, city, bio, instagram: nextInstagram, tiktok: nextTiktok }); } catch { setToast(t(locale, "Profile saved on this device; server sync failed.")); return; } }
+    const ok = saveProfileData({ name, bio, photo: profilePhoto, instagram: nextInstagram, tiktok: nextTiktok, isPublic: profilePublic });
+    if (ok && backendUserId) { try { await persistProfileToBackend({ name, city, bio, instagram: nextInstagram, tiktok: nextTiktok, photo: profilePhoto, isPublic: profilePublic }); } catch { setToast(t(locale, "Profile saved on this device; server sync failed.")); return; } }
     setToast(ok ? t(locale, "Social links saved") : t(locale, "Storage is full"));
   }
   function registerProfile(registration: { name: string; email: string; city: string; bio?: string; role?: string; backendUserId?: string }) {
     const nextBio = registration.bio ?? bio;
-    const role = registration.role === "admin" ? "admin" : "user";
-    const nextProfile = { name: registration.name, bio: nextBio, photo: profilePhoto };
+    const role = registration.backendUserId && registration.role === "admin" ? "admin" : "user";
+    const nextProfile = { name: registration.name, bio: nextBio, photo: profilePhoto, isPublic: profilePublic };
     save("hf:account", { email: registration.email, role }); save("hf:guest-access", false); save("hf:profile", nextProfile);
     setBackendUserId(registration.backendUserId || "");
     setName(registration.name); setBio(nextBio); setAccountEmail(registration.email); setIsAdmin(role === "admin"); updateCity(registration.city); setAuthorized(true);
-    if (isSupabaseConfigured()) void fetch("/api/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display_name: registration.name, city: registration.city, bio: nextBio }) }).catch(() => {});
+    if (registration.backendUserId) void persistProfileToBackend({ name: registration.name, city: registration.city, bio: nextBio, instagram, tiktok, photo: profilePhoto, isPublic: profilePublic }).catch(() => setToast(t(locale, "Profile saved on this device; server sync failed.")));
   }
-  function openAdminDemo() { const profile = { name: "HealthFlow Admin", bio: "Демо әкімші аккаунты", photo: "" }; save("hf:account", { email: "admin@healthflow.local", role: "admin" }); save("hf:profile", profile); save("hf:guest-access", false); setBackendUserId(""); setName(profile.name); setBio(profile.bio); setProfilePhoto(""); setAccountEmail("admin@healthflow.local"); setIsAdmin(true); setAuthorized(true); setToast("Демо әкімші аккаунты ашылды"); changeView("admin"); }
-  function openUserDemo() { const profile = { name: "Есен Абдукарим", bio: "Өз қарқыныммен, күн сайын жақсырақ.", photo: "" }; save("hf:account", { email: "esen@healthflow.local", role: "user" }); save("hf:profile", profile); save("hf:guest-access", false); setBackendUserId(""); setName(profile.name); setBio(profile.bio); setProfilePhoto(""); setAccountEmail("esen@healthflow.local"); setIsAdmin(false); setAuthorized(true); setToast(t(locale,"User demo opened")); changeView("profile"); }
   async function continueAsGuest() {
     if (isSupabaseConfigured()) {
       const supabase = createSupabaseBrowserClient();
@@ -492,6 +552,7 @@ export default function HealthFlowApp() {
     save("hf:account", null); save("hf:guest-access", false);
     setBackendUserId("");
     setActivitiesFromDatabase(false);
+    setFriendsConnected(false); setFriends([]); setFriendSearchResults([]);
     setAccountEmail(""); setIsAdmin(false); setAuthorized(false); setSelectedNotification(null);
     router.replace("/");
   }
@@ -504,7 +565,18 @@ export default function HealthFlowApp() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = "healthflow-data.json"; anchor.click(); URL.revokeObjectURL(url); setToast("Деректер жүктелді");
   }
   function chooseProfilePhoto(file?: File) { if (!file) return; if (!file.type.startsWith("image/") || file.size > 12 * 1024 * 1024) { setToast("12 МБ-тан аспайтын суретті таңда"); return; } const reader = new FileReader(); reader.onerror = () => setToast("Суретті оқу мүмкін болмады"); reader.onload = () => { const image = new window.Image(); image.onerror = () => setToast("Бұл суретті ашу мүмкін болмады"); image.onload = () => { const scale = Math.min(1, 560 / Math.max(image.width, image.height)); const canvas = document.createElement("canvas"); canvas.width = Math.max(1, Math.round(image.width * scale)); canvas.height = Math.max(1, Math.round(image.height * scale)); canvas.getContext("2d")?.drawImage(image, 0, 0, canvas.width, canvas.height); let value = canvas.toDataURL("image/jpeg", 0.68); if (value.length > 450000) value = canvas.toDataURL("image/jpeg", 0.48); if (value.length > 550000) { setToast("Кішірек сурет таңдап көр"); return; } const ok = saveProfileData({ photo: value }); if (!ok) { setToast("Суретті сақтау орны жеткіліксіз"); return; } setProfilePhoto(value); setToast("Профиль суреті сақталды"); }; image.src = String(reader.result || ""); }; reader.readAsDataURL(file); }
-  function addFriend(event: FormEvent) { event.preventDefault(); const query = friendQuery.trim(); if (!query) return; if (friends.some((item) => item.name.toLocaleLowerCase() === query.toLocaleLowerCase())) { setToast("Бұл дос тізімде бар"); return; } const next = [{ id: `friend-${Date.now()}`, name: query, city, bio: "HealthFlow қауымдастығының мүшесі", sessions: 0, points: 0, color: "#b8c4e8" }, ...friends]; setFriends(next); save("hf:friends", next); setFriendQuery(""); setToast("Дос жергілікті тізімге қосылды"); }
+  async function refreshDatabaseFriends() {
+    const response = await fetch("/api/friends", { cache: "no-store" });
+    if (!response.ok) throw new Error("Friends refresh failed");
+    const result = await response.json() as { friends?: Friend[] };
+    if (Array.isArray(result.friends)) setFriends(result.friends.filter((friend) => friend.connectionStatus !== "blocked"));
+  }
+  async function requestFriend(id: string) {
+    try { const response = await fetch("/api/friends", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId: id }) }); if (!response.ok) throw new Error("Friend request failed"); setFriendSearchResults((items) => items.map((item) => item.id === id ? { ...item, connectionStatus: "pending", incoming: false } : item)); setToast(locale === "kk" ? "Дос сұрауы жіберілді" : locale === "ru" ? "Запрос в друзья отправлен" : "Friend request sent"); } catch { setToast(locale === "kk" ? "Сұрауды жіберу мүмкін болмады" : locale === "ru" ? "Не удалось отправить запрос" : "Could not send request"); }
+  }
+  async function acceptFriend(id: string) {
+    try { const response = await fetch("/api/friends", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requesterId: id, status: "accepted" }) }); if (!response.ok) throw new Error("Accept failed"); await refreshDatabaseFriends(); setFriendSearchResults((items) => items.map((item) => item.id === id ? { ...item, connectionStatus: "accepted", incoming: true } : item)); } catch { setToast(locale === "kk" ? "Сұрауды қабылдау мүмкін болмады" : locale === "ru" ? "Не удалось принять запрос" : "Could not accept request"); }
+  }
   function saveFriendSocialLinks(id: string, values: { instagram: string; tiktok: string }) {
     const instagram = normalizeSocialLink(values.instagram, "instagram.com");
     const tiktok = normalizeSocialLink(values.tiktok, "tiktok.com");
@@ -515,7 +587,7 @@ export default function HealthFlowApp() {
     setToast(t(locale, "Social links saved"));
     return true;
   }
-  function removeFriend(id: string) { const next = friends.filter((item) => item.id !== id); setFriends(next); save("hf:friends", next); setSelectedFriend(null); }
+  async function removeFriend(id: string) { if (friendsConnected && /^[0-9a-f-]{36}$/i.test(id)) { try { const response = await fetch(`/api/friends?userId=${encodeURIComponent(id)}`, { method: "DELETE" }); if (!response.ok) throw new Error("Remove friend failed"); await refreshDatabaseFriends(); } catch { setToast(locale === "kk" ? "Досты өшіру мүмкін болмады" : locale === "ru" ? "Не удалось удалить друга" : "Could not remove friend"); return; } } else { const next = friends.filter((item) => item.id !== id); setFriends(next); save("hf:friends", next); } setSelectedFriend(null); }
   async function reserve(event: FormEvent) { event.preventDefault(); if (!booking) return; const restaurant = restaurants.find((item) => item.id === booking.id); if (!restaurant) return; const entry: Reservation = { id: `res-${Date.now()}`, placeId: restaurant.id, place: restaurant.name, date: booking.date, time: booking.time, guests: booking.guests, status: "pending", description: restaurant.type }; const next = [entry, ...reservations]; setReservations(next); save("hf:reservations", next); setBooking(null); setToast(t(locale, "Reservation request received.")); if (backendUserId) { try { const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: entry.id, place_id: restaurant.id, place_name: restaurant.name, reservation_date: booking.date, reservation_time: booking.time, guest_count: booking.guests, description: restaurant.type }) }); if (!response.ok) throw new Error("Booking sync failed"); const result = await response.json() as { reservation?: Reservation }; if (result.reservation) { const saved = next.map((item) => item.id === entry.id ? result.reservation! : item); setReservations(saved); save("hf:reservations", saved); } } catch { setToast(t(locale, "Reservation saved on this device; server sync failed.")); } } }
   async function cancelReservation(id: string) { const next = reservations.filter((item) => item.id !== id); setReservations(next); save("hf:reservations", next); if (backendUserId && /^[0-9a-f-]{36}$/i.test(id)) { try { const response = await fetch(`/api/reservations?id=${encodeURIComponent(id)}`, { method: "DELETE" }); if (!response.ok) throw new Error("Cancel failed"); } catch { setToast(t(locale, "Could not cancel booking. Refresh and try again.")); } } }
   async function setReservationStatus(id: string, status: "accepted" | "rejected"): Promise<boolean> {
@@ -535,44 +607,43 @@ export default function HealthFlowApp() {
   const stats = { activities: activities.length, streak, steps: day.steps, meals: mealsCount, visits: visitedCount, points: activities.length * 80 + Math.floor(day.steps / 100) + mealsCount * 10, activeDays: activeDateSet.size, week: weekActivity.length };
   const navViews = views.filter((item) => item.id !== "support" && (item.id !== "admin" || isAdmin));
   const adminMode = view === "admin" && isAdmin;
-  const isLocalDemoAccount = accountEmail.toLowerCase().endsWith("@healthflow.local");
   const adminPage = adminPageFromPathname(pathname);
   const unreadCount = notifications.filter((item) => !item.read).length;
   const unreadNotifications = notifications.filter((item) => !item.read);
   const waterGoal = adminSettings.waterGoal, stepGoal = adminSettings.stepGoal, progress = Math.min(100, Math.round(day.steps / stepGoal * 100));
 
   if (!ready) return <main className="loading-screen"><span className="brand-mark">H</span><p>{t(locale,"HealthFlow жүктелуде…")}</p></main>;
-  if (!authorized) return <RegistrationScreen locale={locale} theme={theme} initialName={name} initialCity={city} onLocale={selectLocale} onTheme={selectTheme} onRegister={registerProfile} onContinueAsGuest={continueAsGuest} onAdminDemo={openAdminDemo}/>;
+  if (!authorized) return <RegistrationScreen locale={locale} theme={theme} initialName={name} initialCity={city} onLocale={selectLocale} onTheme={selectTheme} onRegister={registerProfile} onContinueAsGuest={continueAsGuest}/>;
+  const onAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/");
+  if ((isAdmin && !onAdminRoute) || (!isAdmin && onAdminRoute)) return <main className="loading-screen"><span className="brand-mark">H</span><p>{t(locale,"HealthFlow жүктелуде…")}</p></main>;
 
   return <div className={`health-app ${theme === "dark" ? "theme-dark" : "theme-light"}`} data-theme={theme}>
     <aside className={adminMode ? "sidebar admin-sidebar" : "sidebar"}>
       <Link className="app-brand" href={adminMode ? "/admin" : "/today"}><span className="brand-symbol">H</span><span><b>{adminMode ? t(locale, "Administrator") : "healthflow"}</b><small>{adminMode ? "healthflow" : t(locale,"Move a little each day")}</small></span></Link>
       <div className="sidebar-caption">{t(locale,"MENU")}</div>
-      <nav className="side-nav">{adminMode ? <>{adminNavigation.map((item) => { const href = item.id === "overview" ? "/admin" : `/admin/${item.id}`; return <Link key={item.id} href={href} className={adminPage === item.id ? "nav-item active" : "nav-item"} aria-current={adminPage === item.id ? "page" : undefined}><span className="nav-icon"><AppIcon name={item.icon}/></span><span>{t(locale, item.label)}</span></Link>; })}<Link href="/today" className="nav-item admin-back-link"><span className="nav-icon"><AppIcon name="arrowRight"/></span><span>{t(locale, "Today")}</span></Link></> : navViews.map((item) => <Link key={item.id} href={`/${viewRoutes[item.id]}`} className={view === item.id ? "nav-item active" : "nav-item"} aria-current={view === item.id ? "page" : undefined}><span className="nav-icon"><AppIcon name={item.icon}/></span><span>{t(locale, item.label)}</span>{item.id === "friends" && <small>{friends.length}</small>}</Link>)}</nav>
+      <nav className="side-nav">{adminMode ? adminNavigation.map((item) => { const href = item.id === "overview" ? "/admin" : `/admin/${item.id}`; return <Link key={item.id} href={href} className={adminPage === item.id ? "nav-item active" : "nav-item"} aria-current={adminPage === item.id ? "page" : undefined}><span className="nav-icon"><AppIcon name={item.icon}/></span><span>{t(locale, item.label)}</span></Link>; }) : navViews.map((item) => <Link key={item.id} href={`/${viewRoutes[item.id]}`} className={view === item.id ? "nav-item active" : "nav-item"} aria-current={view === item.id ? "page" : undefined}><span className="nav-icon"><AppIcon name={item.icon}/></span><span>{t(locale, item.label)}</span>{item.id === "friends" && <small>{friends.length}</small>}</Link>)}</nav>
       <div className="sidebar-bottom">
-        <div className="sidebar-profile-actions">
+        {adminMode ? <div className="admin-sidebar-identity"><span className="avatar"><AppIcon name="settings"/></span><span><b>{t(locale, "Administrator")}</b><small>{accountEmail}</small></span></div> : <><div className="sidebar-profile-actions">
           <Link className={view === "profile" ? "mini-profile active" : "mini-profile"} href="/profile" aria-current={view === "profile" ? "page" : undefined} aria-label={t(locale, "Profile")}><span className="avatar" style={profilePhoto ? { backgroundImage: "url(" + profilePhoto + ")" } : undefined}>{profilePhoto ? "" : initials(name)}</span><span><b>{name}</b><small>{t(locale,city)}</small></span></Link>
-          {(!isAdmin || isLocalDemoAccount) && <button className="mini-profile-switcher" type="button" onClick={() => setRoleSwitcherOpen((open) => !open)} aria-label={t(locale, isAdmin ? "Switch to user demo" : "Use admin demo")} aria-expanded={roleSwitcherOpen} title={t(locale, isAdmin ? "Switch to user demo" : "Use admin demo")}><AppIcon name="settings"/></button>}
-          {roleSwitcherOpen && (!isAdmin || isLocalDemoAccount) && <div className="sidebar-role-menu" role="menu" aria-label={t(locale, "Administrator")}><small>{t(locale, isAdmin ? "Demo administrator" : "User")}</small><button type="button" role="menuitem" onClick={() => { setRoleSwitcherOpen(false); if (isAdmin) openUserDemo(); else openAdminDemo(); }}><AppIcon name={isAdmin ? "profile" : "admin"}/><span>{t(locale, isAdmin ? "Switch to user demo" : "Use admin demo")}</span></button></div>}
         </div>
-        <small className="sidebar-local">{t(locale, "Demo data stays in this browser")}</small>
+        <small className="sidebar-local">{t(locale, "Demo data stays in this browser")}</small></>}
       </div>
     </aside>
-    <main className="main-area"><header className="app-topbar"><div className="mobile-brand"><span className="brand-symbol">H</span><b>healthflow</b></div><div className="date-line"><span className="live-dot"/>{formatDate(new Date(`${focusDate}T12:00:00`), locale)}</div><div className="topbar-actions"><div className="notifications-anchor"><button className={notificationsOpen?"notification-bell active":"notification-bell"} onClick={()=>setNotificationsOpen((open)=>!open)} aria-label={unreadCount > 0 ? t(locale,"Notifications") + ": " + unreadCount + " " + t(locale,"unread") : t(locale,"Notifications")} aria-expanded={notificationsOpen}><AppIcon name="notifications"/>{unreadCount > 0 && <span className="notification-count" aria-live="polite">{unreadCount > 99 ? "99+" : unreadCount}</span>}</button>{notificationsOpen&&<section className="notifications-menu" aria-label={t(locale,"Notifications")}><header><div><b>{t(locale,"Notifications")}</b><small>{unreadCount} {t(locale,"unread")}</small></div><button className="icon-button" onClick={()=>setNotificationsOpen(false)} aria-label={t(locale,"Close")}><AppIcon name="close"/></button></header><div className="notification-list">{unreadNotifications.length?unreadNotifications.map((item)=><button key={item.id} className="notification-item unread" aria-label={`${item.title}. ${t(locale,"Unread notification")}. ${item.message}`} onClick={()=>openNotification(item)}><span><AppIcon name={item.icon}/></span><span><b>{localizeStoredText(locale,item.title)}<i className="notification-unread-dot" aria-hidden="true"/></b><small>{localizeStoredText(locale,item.message)}</small><time>{new Date(item.createdAt).toLocaleString(locale === "kk" ? "kk-KZ" : locale === "ru" ? "ru-RU" : "en-US",{dateStyle:"medium",timeStyle:"short"})}</time></span></button>):<div className="notifications-empty"><AppIcon name="notifications"/><b>{t(locale,"No unread messages")}</b><small>{t(locale,"New messages will appear here.")}</small></div>}</div>{unreadNotifications.length>0&&<footer><button onClick={markAllNotificationsRead}>{t(locale,"Mark all read")}</button><button onClick={clearUnreadNotifications}>{t(locale,"Clear all")}</button></footer>}</section>}</div>{(!isAdmin || isLocalDemoAccount) && <button className="button secondary small top-mode-switch" onClick={isAdmin ? openUserDemo : openAdminDemo} aria-label={t(locale, isAdmin ? "Switch to user demo" : "Use admin demo")} title={t(locale, isAdmin ? "Switch to user demo" : "Use admin demo")}><AppIcon name={isAdmin ? "profile" : "admin"}/><span>{t(locale, isAdmin ? "Switch to user demo" : "Use admin demo")}</span></button>}<button className="top-avatar" onClick={() => changeView("profile")} aria-label={t(locale, "Profile")}>{profilePhoto ? <Image src={profilePhoto} alt="" width={34} height={34} unoptimized/> : initials(name)}</button><button className="button secondary small top-sign-out" onClick={signOut} aria-label={t(locale, "Sign out")} title={t(locale, "Sign out")}><AppIcon name="logout"/><span>{t(locale, "Sign out")}</span></button></div></header>
+    <main className="main-area"><header className="app-topbar"><div className="mobile-brand"><span className="brand-symbol">H</span><b>healthflow</b></div><div className="date-line"><span className="live-dot"/>{formatDate(new Date(`${focusDate}T12:00:00`), locale)}</div><div className="topbar-actions">{!adminMode && <div className="notifications-anchor"><button className={notificationsOpen?"notification-bell active":"notification-bell"} onClick={()=>setNotificationsOpen((open)=>!open)} aria-label={unreadCount > 0 ? t(locale,"Notifications") + ": " + unreadCount + " " + t(locale,"unread") : t(locale,"Notifications")} aria-expanded={notificationsOpen}><AppIcon name="notifications"/>{unreadCount > 0 && <span className="notification-count" aria-live="polite">{unreadCount > 99 ? "99+" : unreadCount}</span>}</button>{notificationsOpen&&<section className="notifications-menu" aria-label={t(locale,"Notifications")}><header><div><b>{t(locale,"Notifications")}</b><small>{unreadCount} {t(locale,"unread")}</small></div><button className="icon-button" onClick={()=>setNotificationsOpen(false)} aria-label={t(locale,"Close")}><AppIcon name="close"/></button></header><div className="notification-list">{unreadNotifications.length?unreadNotifications.map((item)=><button key={item.id} className="notification-item unread" aria-label={`${item.title}. ${t(locale,"Unread notification")}. ${item.message}`} onClick={()=>openNotification(item)}><span><AppIcon name={item.icon}/></span><span><b>{localizeStoredText(locale,item.title)}<i className="notification-unread-dot" aria-hidden="true"/></b><small>{localizeStoredText(locale,item.message)}</small><time>{new Date(item.createdAt).toLocaleString(locale === "kk" ? "kk-KZ" : locale === "ru" ? "ru-RU" : "en-US",{dateStyle:"medium",timeStyle:"short"})}</time></span></button>):<div className="notifications-empty"><AppIcon name="notifications"/><b>{t(locale,"No unread messages")}</b><small>{t(locale,"New messages will appear here.")}</small></div>}</div>{unreadNotifications.length>0&&<footer><button onClick={markAllNotificationsRead}>{t(locale,"Mark all read")}</button><button onClick={clearUnreadNotifications}>{t(locale,"Clear all")}</button></footer>}</section>}</div>}<span className={adminMode ? "top-avatar admin-top-avatar" : "top-avatar"} aria-label={adminMode ? t(locale, "Administrator") : t(locale, "Profile")}>{adminMode ? <AppIcon name="settings"/> : profilePhoto ? <Image src={profilePhoto} alt="" width={34} height={34} unoptimized/> : initials(name)}</span><button className="button secondary small top-sign-out" onClick={signOut} aria-label={t(locale, "Sign out")} title={t(locale, "Sign out")}><AppIcon name="logout"/><span>{t(locale, "Sign out")}</span></button></div></header>
       <nav className={adminMode ? "mobile-nav admin-mobile-nav" : "mobile-nav"}>{adminMode ? adminNavigation.map((item) => <Link key={item.id} href={item.id === "overview" ? "/admin" : `/admin/${item.id}`} className={adminPage === item.id ? "mobile-nav-item active" : "mobile-nav-item"} aria-current={adminPage === item.id ? "page" : undefined}><span><AppIcon name={item.icon}/></span>{t(locale, item.label)}</Link>) : navViews.map((item) => <Link key={item.id} href={`/${viewRoutes[item.id]}`} className={view === item.id ? "mobile-nav-item active" : "mobile-nav-item"} aria-current={view === item.id ? "page" : undefined}><span><AppIcon name={item.icon}/></span>{t(locale, item.label)}</Link>)}</nav>
-      {pathname === "/profile/edit" ? <div className="content-wrap"><ProfileEditPage locale={locale} name={name} email={accountEmail} bio={bio} city={city} photo={profilePhoto} instagram={instagram} tiktok={tiktok} setName={setName} setBio={setBio} setCity={updateCity} setInstagram={setInstagram} setTiktok={setTiktok} onPhoto={chooseProfilePhoto} onSave={saveProfile} onSaveSocial={saveSocialLinks}/></div> : selectedNotification ? <div className="content-wrap"><NotificationDetailPage locale={locale} notification={{...selectedNotification,title:localizeStoredText(locale,selectedNotification.title),message:localizeStoredText(locale,selectedNotification.message)}} onBack={() => setSelectedNotification(null)}/></div> : <>
-<div className="content-wrap">{view === "today" && <TodayView locale={locale} name={name} day={day} habits={habits} stepInput={stepInput} setStepInput={setStepInput} onDate={setFocusDate} onHabit={toggleHabit} onWater={() => updateDay({ water: Math.max(0, day.water + 200) })} onSteps={() => { const parsed = Math.max(0, Math.min(100000, Number(stepInput) || 0)); updateDay({ steps: parsed }); setToast("Қадам саны сақталды"); }} onHabitAdd={addHabit} customHabit={customHabit} setCustomHabit={setCustomHabit} onMove={planActivity} onNavigate={changeView} progress={progress} waterGoal={waterGoal} stepGoal={stepGoal}/>}</div>
-      <div className="content-wrap">{view === "planning" && <PlanningView locale={locale} focusDate={focusDate} onDate={setFocusDate} day={day} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView}/>}</div>
-      {view === "nutrition" && <div className="content-wrap nutrition-wrap"><PageIntro eyebrow={t(locale,"Nutrition")} title={t(locale,"Nutrition")} subtitle={t(locale,"Plan monthly meals, track calories and portions, and calculate groceries automatically.")}/><Board locale={locale} onPlanChange={persistMealPlanToBackend} onMealPlanned={({name,slot,day,month})=>{const date=new Date(`${month}-${String(day).padStart(2,"0")}T12:00:00`);const message=t(locale,"Planned meal reminder").replace("{meal}",name).replace("{slot}",t(locale,slot)).replace("{date}",formatDate(date,locale));addReminder(t(locale,"Meal reminder"),message,"bowl");}}/></div>}
-      <div className="content-wrap">{view === "movement" && <MovementView locale={locale} planned={day.planned} done={day.done} activities={activities} trainingData={activityTrainingData} activityContext={{ date: focusDate, steps: day.steps, sleepStart: day.sleepLogged ? day.sleepStart : "", sleepEnd: day.sleepLogged ? day.sleepEnd : "", mood: day.mood } satisfies ActivityContext} activitiesFromDatabase={activitiesFromDatabase} customWorkout={customWorkout} setCustomWorkout={setCustomWorkout} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView}/>}</div>
+      {pathname === "/profile/edit" ? <div className="content-wrap"><ProfileEditPage locale={locale} name={name} email={accountEmail} bio={bio} city={city} photo={profilePhoto} instagram={instagram} tiktok={tiktok} isPublic={profilePublic} setIsPublic={setProfilePublic} setName={setName} setBio={setBio} setCity={updateCity} setInstagram={setInstagram} setTiktok={setTiktok} onPhoto={chooseProfilePhoto} onSave={saveProfile} onSaveSocial={saveSocialLinks}/></div> : selectedNotification ? <div className="content-wrap"><NotificationDetailPage locale={locale} notification={{...selectedNotification,title:localizeStoredText(locale,selectedNotification.title),message:localizeStoredText(locale,selectedNotification.message)}} onBack={() => setSelectedNotification(null)}/></div> : <>
+<div className="content-wrap">{view === "today" && <TodayView locale={locale} name={name} day={day} habits={habits} stepInput={stepInput} setStepInput={setStepInput} onDate={setFocusDate} onHabit={toggleHabit} onWater={() => updateDay({ water: Math.max(0, day.water + 200) })} onSteps={() => { const parsed = Math.max(0, Math.min(100000, Number(stepInput) || 0)); updateDay({ steps: parsed }); setToast("Қадам саны сақталды"); }} onHabitAdd={addHabit} customHabit={customHabit} setCustomHabit={setCustomHabit} onMove={planActivity} onNavigate={changeView} progress={progress} waterGoal={waterGoal} stepGoal={stepGoal} activityCatalog={activityCatalog} catalogStatus={catalogStatus}/>}</div>
+      <div className="content-wrap">{view === "planning" && <PlanningView locale={locale} focusDate={focusDate} onDate={setFocusDate} day={day} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView} activityCatalog={activityCatalog}/>}</div>
+      {view === "nutrition" && <div className="content-wrap nutrition-wrap"><PageIntro eyebrow={t(locale,"Nutrition")} title={t(locale,"Nutrition")} subtitle={t(locale,"Plan monthly meals, track calories and portions, and calculate groceries automatically.")}/><Board locale={locale} recipes={mealCatalog} onPlanChange={persistMealPlanToBackend} onMealPlanned={({name,slot,day,month})=>{const date=new Date(`${month}-${String(day).padStart(2,"0")}T12:00:00`);const message=t(locale,"Planned meal reminder").replace("{meal}",name).replace("{slot}",t(locale,slot)).replace("{date}",formatDate(date,locale));addReminder(t(locale,"Meal reminder"),message,"bowl");}}/></div>}
+      <div className="content-wrap">{view === "movement" && <MovementView locale={locale} planned={day.planned} done={day.done} activities={activities} trainingData={activityTrainingData} activityContext={{ date: focusDate, steps: day.steps, sleepStart: day.sleepLogged ? day.sleepStart : "", sleepEnd: day.sleepLogged ? day.sleepEnd : "", mood: day.mood } satisfies ActivityContext} activitiesFromDatabase={activitiesFromDatabase} customWorkout={customWorkout} setCustomWorkout={setCustomWorkout} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView} activityCatalog={activityCatalog} catalogStatus={catalogStatus}/>}</div>
       <div className="content-wrap">{view === "care" && <CareView locale={locale} day={day} focusDate={focusDate} onDate={setFocusDate} onDay={updateDay}/>}</div>
-      {view === "progress" && <div className="content-wrap"><PageIntro eyebrow={t(locale,"Progress")} title={t(locale,"Progress")} subtitle={t(locale,"Small consistent steps are the beginning of big changes.")}/><ProgressView locale={locale} stats={stats} focusDate={focusDate} onNavigate={changeView}/><AchievementGrid locale={locale} stats={stats}/></div>}
+      {view === "progress" && <div className="content-wrap"><PageIntro eyebrow={t(locale,"Progress")} title={t(locale,"Progress")} subtitle={t(locale,"Small consistent steps are the beginning of big changes.")}/><ProgressView locale={locale} stats={stats} focusDate={focusDate} onNavigate={changeView} recipes={mealCatalog}/><AchievementGrid locale={locale} stats={stats}/></div>}
       {view === "notifications" && <div className="content-wrap"><NotificationsView locale={locale} notifications={notifications} onOpen={openNotification} onClear={clearReadNotifications}/></div>}
       {view === "support" && <div className="content-wrap"><SupportPage locale={locale} name={name} email={accountEmail} thread={currentSupportThread} draft={supportDraft} setDraft={setSupportDraft} onSend={sendSupportMessage}/></div>}
       {view === "community" && <div className="content-wrap">{adminSettings.communityEnabled ? <><PageIntro eyebrow={t(locale,"Community")} title={t(locale,"Community")} subtitle={t(locale,"Share photos, support one another, and celebrate small wins.")}/><CommunityFeed locale={locale} author={name}/></> : <section className="panel"><h2>{t(locale,"Community")}</h2><p>{t(locale,"Community posting is disabled by an administrator.")}</p></section>}</div>}
-      <div className="content-wrap">{view === "friends" && <FriendsView locale={locale} friends={friends} selected={selectedFriend} query={friendQuery} setQuery={setFriendQuery} onAdd={addFriend} onSelect={setSelectedFriend} onRemove={removeFriend} onSaveLinks={saveFriendSocialLinks}/>}</div>
+      <div className="content-wrap">{view === "friends" && <FriendsView locale={locale} friends={friends} selected={selectedFriend} query={friendQuery} setQuery={setFriendQuery} onSelect={setSelectedFriend} onRemove={removeFriend} onSaveLinks={saveFriendSocialLinks} databaseConnected={friendsConnected} searchResults={friendSearchResults} onRequest={requestFriend} onAccept={acceptFriend}/>}</div>
       <div className="content-wrap">{view === "restaurants" && <RestaurantView locale={locale} reservations={reservations} booking={booking} setBooking={setBooking} onReserve={reserve} onCancel={cancelReservation}/>}</div>
-      <div className="content-wrap">{view === "profile" && <ProfileView locale={locale} theme={theme} name={name} email={accountEmail} bio={bio} city={city} photo={profilePhoto} instagram={instagram} tiktok={tiktok} setInstagram={setInstagram} setTiktok={setTiktok} stats={stats} setName={setName} setBio={setBio} setCity={updateCity} onPhoto={chooseProfilePhoto} onSave={saveProfile} onSaveSocial={saveSocialLinks} onLocale={selectLocale} onTheme={selectTheme} onExport={exportData} onRegistration={openRegistration} onSignOut={signOut} onNavigate={changeView} onAdminDemo={openAdminDemo} onUserDemo={openUserDemo} isAdmin={isAdmin}/>}</div>
+      <div className="content-wrap">{view === "profile" && <ProfileView locale={locale} theme={theme} name={name} email={accountEmail} bio={bio} city={city} photo={profilePhoto} instagram={instagram} tiktok={tiktok} setInstagram={setInstagram} setTiktok={setTiktok} stats={stats} setName={setName} setBio={setBio} setCity={updateCity} onPhoto={chooseProfilePhoto} onSave={saveProfile} onSaveSocial={saveSocialLinks} onLocale={selectLocale} onTheme={selectTheme} onExport={exportData} onRegistration={openRegistration} onSignOut={signOut} onNavigate={changeView} isAdmin={isAdmin}/>}</div>
       <div className="content-wrap">{view === "admin" && isAdmin && <AdminView page={adminPage} locale={locale} email={accountEmail} name={name} threads={supportThreads} reservations={reservations} onReply={replyToSupport} onReservationStatus={setReservationStatus} onBroadcast={sendAdminAnnouncement} onExport={exportData} onSettingsSave={setAdminSettings}/>}</div></>}<SupportBot locale={locale} name={name}/>{toast && <div className="toast-message" role="status">✓ {toast}</div>}
     </main>
   </div>;

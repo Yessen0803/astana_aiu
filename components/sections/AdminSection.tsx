@@ -41,7 +41,7 @@ const adminSortOptions: Partial<Record<AdminPageId, { value: string; label: stri
 };
 type AdminPerson = { id: string; name: string; email?: string; city?: string; role: AdminRole };
 type AdminSettings = { stepGoal: number; waterGoal: number; communityEnabled: boolean };
-type AdminLog = { id: string; action: string; actor: string; createdAt: string };
+type AdminLog = { id: string; action: string; actor: string; createdAt: string; details?: Record<string, unknown> };
 const roleKey = "hf:user-roles";
 const reportKey = "hf:reports";
 const statusKey = "hf:user-status";
@@ -66,7 +66,7 @@ const hasAdminQuery = (query: string, ...values: unknown[]) => {
 };
 function makeAdminLog(action: string, actor: string): AdminLog { const createdAt = new Date().toISOString(); return { id: `admin-${Date.now()}`, action, actor, createdAt }; }
 
-export function AdminView({ locale, email, name, page, threads, reservations, onReply, onReservationStatus, onBroadcast, onExport, onSettingsSave }: { locale: Locale; email: string; name: string; page: AdminPageId; threads: SupportThread[]; reservations: Reservation[]; onReply: (threadId: string, text: string) => void; onReservationStatus: (id: string, status: "accepted" | "rejected") => Promise<boolean>; onBroadcast: (title: string, message: string) => void; onExport: () => void; onSettingsSave: (settings: AdminSettings) => void }) {
+export function AdminView({ locale, email, name, page, threads, reservations, onReply, onReservationStatus, onBroadcast, onExport, onSettingsSave }: { locale: Locale; email: string; name: string; page: AdminPageId; threads: SupportThread[]; reservations: Reservation[]; onReply: (threadId: string, text: string) => void; onReservationStatus: (id: string, status: "accepted" | "rejected") => Promise<boolean>; onBroadcast: (title: string, message: string) => Promise<boolean>; onExport: () => void; onSettingsSave: (settings: AdminSettings) => void }) {
   const [posts, setPosts] = useState<AdminPost[]>([]);
   const [reports, setReports] = useState<AdminReport[]>([]);
   const [selectedThread, setSelectedThread] = useState("");
@@ -108,6 +108,8 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
   const [sortByPage, setSortByPage] = useState<Partial<Record<AdminPageId, string>>>({});
   const [databaseCommunity, setDatabaseCommunity] = useState(false);
   const [databaseReports, setDatabaseReports] = useState(false);
+  const [databaseAdminData, setDatabaseAdminData] = useState(false);
+  const [adminDataError, setAdminDataError] = useState(false);
 
   useEffect(() => {
     const saved = read<AdminPost[]>("hf:posts", []);
@@ -121,6 +123,27 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
     setAudit(read<AdminLog[]>(auditKey, []));
     setAnnouncements(read<AdminAnnouncement[]>("hf:admin-announcements", []));
   }, []);
+  useEffect(() => {
+    if (!email || email.endsWith("@healthflow.local")) return;
+    let cancelled = false;
+    void fetch("/api/admin/data", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) { if (response.status !== 401 && response.status !== 403) setAdminDataError(true); return; }
+      const result = await response.json() as { settings?: AdminSettings | null; audit?: AdminLog[] };
+      if (cancelled) return;
+      if (result.settings) { setSettings({ ...defaultSettings, ...result.settings }); onSettingsSave({ ...defaultSettings, ...result.settings }); save(settingsKey, result.settings); }
+      if (Array.isArray(result.audit)) {
+        setAudit(result.audit); save(auditKey, result.audit);
+        const savedAnnouncements = result.audit.flatMap((entry) => {
+          const details = entry.details;
+          if (entry.action !== "Announcement sent" || !details || typeof details.title !== "string" || typeof details.message !== "string") return [];
+          return [{ id: entry.id, title: details.title, message: details.message, createdAt: typeof details.createdAt === "string" ? details.createdAt : entry.createdAt }];
+        });
+        setAnnouncements(savedAnnouncements); save("hf:admin-announcements", savedAnnouncements);
+      }
+      setDatabaseAdminData(true); setAdminDataError(false);
+    }).catch(() => { if (!cancelled) setAdminDataError(true); });
+    return () => { cancelled = true; };
+  }, [email, onSettingsSave]);
   useEffect(() => {
     if (page !== "reports" && page !== "posts") return;
     let cancelled = false;
@@ -195,9 +218,10 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
   const activeThread = visibleThreads.find((thread) => thread.id === selectedThread) ?? sortedThreads[0];
   const sortedAudit = sortAdminAudit(visibleAudit, sortValue("audit"));
   const sortedAnnouncements = sortAdminAnnouncements(visibleAnnouncements, sortValue("announcements"));
-  function logAction(action: string) {
+  function logAction(action: string, details: Record<string, unknown> = {}) {
     const next = [makeAdminLog(action, name || email), ...audit].slice(0, 100);
     setAudit(next); save(auditKey, next);
+    if (databaseAdminData) void fetch("/api/admin/data", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, details }) }).then((response) => { if (!response.ok) setAdminDataError(true); }).catch(() => setAdminDataError(true));
   }
 
   async function removePost(id: string): Promise<boolean> {
@@ -242,16 +266,19 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
     const next = { ...userStatuses, [id]: userStatuses[id] === "restricted" ? "active" as const : "restricted" as const };
     setUserStatuses(next); save(statusKey, next); logAction(next[id] === "restricted" ? "Set restriction" : "Remove restriction");
   }
-  function submitAnnouncement(event: FormEvent) {
+  async function submitAnnouncement(event: FormEvent) {
     event.preventDefault();
     const title = announcementTitle.trim(); const message = announcementMessage.trim();
     if (!title || !message) return;
-    onBroadcast(title, message); const next = [{ id: `announcement-${Date.now()}`, title, message, createdAt: new Date().toISOString() }, ...announcements].slice(0, 100); setAnnouncements(next); save("hf:admin-announcements", next); setAnnouncementTitle(""); setAnnouncementMessage(""); setAnnouncementSent(true); logAction("Announcement sent");
+    const sent = await onBroadcast(title, message);
+    if (!sent) { setAnnouncementSent(false); return; }
+    const item = { id: `announcement-${Date.now()}`, title, message, createdAt: new Date().toISOString() };
+    const next = [item, ...announcements].slice(0, 100); setAnnouncements(next); save("hf:admin-announcements", next); setAnnouncementTitle(""); setAnnouncementMessage(""); setAnnouncementSent(true); logAction("Announcement sent", { title, message, createdAt: item.createdAt });
   }
   function persistSettings(event: FormEvent) {
     event.preventDefault();
     const next = { ...settings, stepGoal: Math.max(1000, Math.min(50000, Number(settings.stepGoal) || defaultSettings.stepGoal)), waterGoal: Math.max(500, Math.min(6000, Number(settings.waterGoal) || defaultSettings.waterGoal)) };
-    setSettings(next); const ok = save(settingsKey, next); if (ok) { onSettingsSave(next); logAction("Settings saved"); setAnnouncementSent(false); }
+    setSettings(next); const ok = save(settingsKey, next); if (ok) { onSettingsSave(next); if (databaseAdminData) void fetch("/api/admin/data", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) }).then((response) => { if (!response.ok) setAdminDataError(true); else setAdminDataError(false); }).catch(() => setAdminDataError(true)); logAction("Settings saved"); setAnnouncementSent(false); }
   }
   function postHref(postId: string) { return `/community#post-${encodeURIComponent(postId)}`; }
   const post = (id: string) => posts.find((item) => item.id === id);
@@ -284,12 +311,13 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
 
   const pageTitle: Record<AdminPageId, string> = { overview: "Admin dashboard", reports: "Manage reports", bookings: "Bookings", posts: "Community posts", support: "Support inbox", users: "Manage users", roles: "Manage user roles", announcements: "Announcements", settings: "Application settings", audit: "Audit log" };
   return <><PageIntro eyebrow={t(locale, "ADMIN")} title={t(locale, pageTitle[page])} subtitle={page === "overview" ? t(locale, "Manage local demo content and review community posts.") : ""}/>
+    {adminDataError && <p className="inline-message" role="status">{locale === "kk" ? "Әкімші деректерін Supabase-қа синхрондау сәтсіз. SQL миграциясын тексеріп, қайта жүктеңіз." : locale === "ru" ? "Не удалось синхронизировать данные администратора с Supabase. Проверьте SQL-миграцию и обновите страницу." : "Could not sync admin data to Supabase. Check the SQL migration and reload."}</p>}
     {page === "overview" && <><section className="admin-account-card"><span className="admin-shield"><AppIcon name="settings"/></span><div><b>{t(locale, isDemoAccount ? "Demo administrator" : "Supabase administrator")}</b><small>{email} · {t(locale, isDemoAccount ? "Local demo only — this is not protected by server authentication." : "Signed in through Supabase authentication.")}</small></div><span className="status-chip">{t(locale, "Administrator")}</span></section>
     <div className="admin-list-controls">{renderSearchControl(overviewSearch, setOverviewSearch, "search")}{renderFilterControl(overviewCategory, setOverviewCategory, [{ value: "all", label: adminLabel(locale, "allIndicators") }, { value: "people", label: adminLabel(locale, "peopleCategory") }, { value: "community", label: adminLabel(locale, "communityCategory") }, { value: "operations", label: adminLabel(locale, "operationsCategory") }, { value: "activity", label: adminLabel(locale, "activityCategory") }])}{renderSortControl("overview")}</div><div className="stats-grid admin-stats">{sortedOverviewMetrics.length ? sortedOverviewMetrics.map((item) => <article className="stat-card" key={item.id}><span><AppIcon name={item.icon}/>{" "}{item.label}</span><b>{item.value}</b><small>{item.footnote}</small></article>) : <div className="empty-state"><b>{adminLabel(locale, "noMatches")}</b></div>}</div></>}
 
     {tab === "users" && <section className="panel admin-roles-panel"><div className="panel-heading"><div><span className="eyebrow">{t(locale, "Access")}</span><h2>{t(locale, "Manage users")}</h2><p>{databasePeople ? t(locale, "Users are loaded from the connected database.") : t(locale, "This is the local demo list. Sign in with a Supabase administrator account to load registered users.")}</p></div><div className="admin-users-heading-actions"><span className="count-pill">{visiblePeople.length} / {people.length}</span><button className="button secondary" type="button" onClick={() => void loadDatabasePeople()} disabled={databasePeopleLoading}>{databasePeopleLoading ? (locale === "kk" ? "Жүктелуде…" : locale === "ru" ? "Загрузка…" : "Loading…") : (locale === "kk" ? "Жаңарту" : locale === "ru" ? "Обновить" : "Refresh")}</button></div></div>{databasePeopleError && <p className="inline-message" role="status">{databasePeopleError === "unauthorized" ? (locale === "kk" ? "Supabase аккаунтымен кіріңіз. Демо әкімші нақты тіркелгендерді жүктей алмайды." : locale === "ru" ? "Войдите через аккаунт Supabase. Демо-администратор не может загрузить реальные аккаунты." : "Sign in with Supabase. The demo admin cannot load real accounts.") : databasePeopleError === "forbidden" ? (locale === "kk" ? "Бұл аккаунтта әкімші рөлі жоқ. Supabase SQL Editor арқылы profiles кестесіндегі role мәнін admin етіңіз." : locale === "ru" ? "У этого аккаунта нет роли администратора. Назначьте role = admin в таблице profiles через Supabase SQL Editor." : "This account is not an admin. Set role = admin in profiles using the Supabase SQL Editor.") : (locale === "kk" ? "Қолданушыларды жүктеу мүмкін болмады. Supabase миграциясы мен қосылымды тексеріңіз." : locale === "ru" ? "Не удалось загрузить аккаунты. Проверьте миграцию и подключение Supabase." : "Could not load accounts. Check the Supabase migration and connection.")}</p>}<div className="admin-user-filters"><label><span>{t(locale, "Search users")}</span><input type="search" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder={t(locale, "Name, email, or city")}/></label><label><span>{t(locale, "Filter by role")}</span><select value={userRoleFilter} onChange={(event) => setUserRoleFilter(event.target.value as "all" | AdminRole)}><option value="all">{t(locale, "All roles")}</option><option value="user">{t(locale, "User")}</option><option value="moderator">{t(locale, "Moderator")}</option><option value="admin">{t(locale, "Administrator")}</option></select></label>{renderSortControl("users")}</div><div className="admin-user-list">{visiblePeople.length ? sortedPeople.map((person) => { const restricted = userStatuses[person.id] === "restricted"; const current = databasePeople ? person.id === currentDatabaseUserId : person.id === (email || "current-user"); return <article className="admin-user-row" key={person.id}><div className="admin-user-avatar"><AppIcon name="profile"/></div><div className="admin-user-info"><b>{person.name}{current && <span className="count-pill">{t(locale, "Current account")}</span>}</b><small>{person.email || `ID: ${person.id.slice(0, 8)}…`}{person.city ? ` · ${person.city}` : ""}</small></div><span className={`status-chip ${restricted ? "booking-status rejected" : "booking-status accepted"}`}>{t(locale, restricted ? "Restricted" : "Active")}</span><button className={`button ${restricted ? "secondary" : "danger"}`} type="button" disabled={current || Boolean(databasePeople)} onClick={() => toggleRestriction(person.id)}>{t(locale, restricted ? "Remove restriction" : "Set restriction")}</button></article>; }) : <div className="empty-state"><b>{databasePeopleLoading ? (locale === "kk" ? "Жүктелуде…" : locale === "ru" ? "Загрузка…" : "Loading…") : t(locale, "No users match these filters")}</b></div>}</div></section>}
 
-    {tab === "announcements" && <section className="panel admin-announcement-panel"><div className="panel-heading"><div><span className="eyebrow">{t(locale, "Notifications")}</span><h2>{t(locale, "Send announcement")}</h2><p>{t(locale, "Announcement saved only to this browser's notification inbox.")}</p></div><span className="status-chip">{t(locale, "Send to this demo inbox")}</span></div><form className="admin-announcement-form" onSubmit={submitAnnouncement}><label>{t(locale, "Announcement title")}<input value={announcementTitle} onChange={(event) => setAnnouncementTitle(event.target.value)} maxLength={90} required/></label><label>{t(locale, "Announcement message")}<textarea value={announcementMessage} onChange={(event) => setAnnouncementMessage(event.target.value)} rows={4} maxLength={500} required/></label><button className="button primary" type="submit"><AppIcon name="send"/>{t(locale, "Send announcement")}</button>{announcementSent && <p className="inline-message" role="status">{t(locale, "Announcement sent")}</p>}</form><div className="admin-announcement-history"><div className="panel-heading"><div><span className="eyebrow">{adminLabel(locale, "announcementHistory")}</span><h2>{adminLabel(locale, "announcementHistory")}</h2></div><span className="count-pill">{visibleAnnouncements.length} / {announcements.length}</span></div><div className="admin-list-controls">{renderSearchControl(announcementSearch, setAnnouncementSearch, "announcementSearch")}{renderSortControl("announcements")}</div>{sortedAnnouncements.length ? <div className="admin-announcement-list">{sortedAnnouncements.map((item) => <article className="admin-announcement-card" key={item.id}><div><b>{item.title}</b><p>{item.message}</p></div><time>{new Date(item.createdAt).toLocaleString(locale === "kk" ? "kk-KZ" : locale === "ru" ? "ru-RU" : "en-US", { dateStyle: "medium", timeStyle: "short" })}</time></article>)}</div> : <div className="empty-state"><b>{announcements.length ? adminLabel(locale, "noMatches") : adminLabel(locale, "noAnnouncements")}</b></div>}</div></section>}
+    {tab === "announcements" && <section className="panel admin-announcement-panel"><div className="panel-heading"><div><span className="eyebrow">{t(locale, "Notifications")}</span><h2>{t(locale, "Send announcement")}</h2><p>{isDemoAccount ? t(locale, "Announcement saved only to this browser's notification inbox.") : (locale === "kk" ? "Хабарлама барлық тіркелген қолданушыға жіберіледі." : locale === "ru" ? "Уведомление будет отправлено всем зарегистрированным пользователям." : "The notification will be sent to all registered users.")}</p></div><span className="status-chip">{isDemoAccount ? t(locale, "Send to this demo inbox") : (locale === "kk" ? "Тіркелген қолданушылар" : locale === "ru" ? "Аккаунты пользователей" : "Registered users")}</span></div><form className="admin-announcement-form" onSubmit={submitAnnouncement}><label>{t(locale, "Announcement title")}<input value={announcementTitle} onChange={(event) => setAnnouncementTitle(event.target.value)} maxLength={90} required/></label><label>{t(locale, "Announcement message")}<textarea value={announcementMessage} onChange={(event) => setAnnouncementMessage(event.target.value)} rows={4} maxLength={500} required/></label><button className="button primary" type="submit"><AppIcon name="send"/>{t(locale, "Send announcement")}</button>{announcementSent && <p className="inline-message" role="status">{t(locale, "Announcement sent")}</p>}</form><div className="admin-announcement-history"><div className="panel-heading"><div><span className="eyebrow">{adminLabel(locale, "announcementHistory")}</span><h2>{adminLabel(locale, "announcementHistory")}</h2></div><span className="count-pill">{visibleAnnouncements.length} / {announcements.length}</span></div><div className="admin-list-controls">{renderSearchControl(announcementSearch, setAnnouncementSearch, "announcementSearch")}{renderSortControl("announcements")}</div>{sortedAnnouncements.length ? <div className="admin-announcement-list">{sortedAnnouncements.map((item) => <article className="admin-announcement-card" key={item.id}><div><b>{item.title}</b><p>{item.message}</p></div><time>{new Date(item.createdAt).toLocaleString(locale === "kk" ? "kk-KZ" : locale === "ru" ? "ru-RU" : "en-US", { dateStyle: "medium", timeStyle: "short" })}</time></article>)}</div> : <div className="empty-state"><b>{announcements.length ? adminLabel(locale, "noMatches") : adminLabel(locale, "noAnnouncements")}</b></div>}</div></section>}
 
     {tab === "settings" && <section className="panel admin-settings-panel"><div className="panel-heading"><div><span className="eyebrow">{t(locale, "Application settings")}</span><h2>{t(locale, "Application settings")}</h2><p>{t(locale, "Admin settings saved in this browser only.")}</p></div><span className="count-pill">{visibleSettingsFields.length} / {settingCatalog.length}</span></div><div className="admin-list-controls">{renderSearchControl(settingsSearch, setSettingsSearch, "search")}{renderFilterControl(settingsCategory, setSettingsCategory, [{ value: "all", label: adminLabel(locale, "allIndicators") }, { value: "goals", label: adminLabel(locale, "goalsCategory") }, { value: "community", label: adminLabel(locale, "communitySettings") }, { value: "security", label: adminLabel(locale, "securityCategory") }])}{renderSortControl("settings")}</div>{sortedSettingsFields.length ? <form className="admin-settings-form" onSubmit={persistSettings}>{sortedSettingsFields.map((field) => <div key={field.id}>{settingControls[field.id]}</div>)}{sortedSettingsFields.some((field) => field.id !== "security") && <button className="button primary" type="submit">{t(locale, "Save settings")}</button>}</form> : <div className="empty-state"><b>{adminLabel(locale, "noMatches")}</b></div>}</section>}
 
