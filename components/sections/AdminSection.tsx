@@ -9,16 +9,18 @@ import { demoFriends, read, save } from "@/lib/healthflow-app";
 import { t, type Locale } from "@/lib/healthflow";
 import { sortAdminAnnouncements, sortAdminAudit, sortAdminPeople, sortAdminPosts, sortAdminReports, sortAdminReservations, sortAdminThreads } from "@/lib/admin-sorting";
 import { recommendedPosts } from "@/data/community";
+import AdminMealsPage from "@/components/sections/AdminMealsPage";
 
 type AdminPost = { id: string; author: string; authorId?: string; caption: string; createdAt: string; image?: string; art?: string; demo?: boolean; likes?: string[]; comments?: unknown[] };
 type AdminReport = { id: string; postId: string; postAuthor: string; reporter: string; reason: string; details: string; createdAt: string };
 type AdminRole = "user" | "moderator" | "admin";
 type AdminAnnouncement = { id: string; title: string; message: string; createdAt: string };
-export type AdminPageId = "overview" | "reports" | "bookings" | "posts" | "support" | "users" | "roles" | "announcements" | "settings" | "audit";
+export type AdminPageId = "overview" | "reports" | "bookings" | "posts" | "support" | "users" | "roles" | "announcements" | "settings" | "audit" | "meals";
 export const adminNavigation: { id: AdminPageId; icon: string; label: string }[] = [
   { id: "overview", icon: "home", label: "Admin dashboard" },
   { id: "reports", icon: "flag", label: "Manage reports" },
   { id: "users", icon: "friends", label: "Manage users" },
+  { id: "meals", icon: "bowl", label: "Manage meal catalog" },
   { id: "bookings", icon: "restaurants", label: "Bookings" },
   { id: "posts", icon: "community", label: "Community posts" },
   { id: "support", icon: "support", label: "Support inbox" },
@@ -309,9 +311,11 @@ export function AdminView({ locale, email, name, page, threads, reservations, on
     security: <div className="admin-export-row"><div><b>{t(locale, "Data and security")}</b><small>{t(locale, "Export app data")}</small></div><button className="button secondary" type="button" onClick={() => { onExport(); logAction("Export app data"); }}>{t(locale, "Export")}</button></div>,
   };
 
-  const pageTitle: Record<AdminPageId, string> = { overview: "Admin dashboard", reports: "Manage reports", bookings: "Bookings", posts: "Community posts", support: "Support inbox", users: "Manage users", roles: "Manage user roles", announcements: "Announcements", settings: "Application settings", audit: "Audit log" };
-  return <><PageIntro eyebrow={t(locale, "ADMIN")} title={t(locale, pageTitle[page])} subtitle={page === "overview" ? t(locale, "Manage local demo content and review community posts.") : ""}/>
+  const pageTitle: Record<AdminPageId, string> = { overview: "Admin dashboard", reports: "Manage reports", bookings: "Bookings", posts: "Community posts", support: "Support inbox", users: "Manage users", meals: "Manage meal catalog", roles: "Manage user roles", announcements: "Announcements", settings: "Application settings", audit: "Audit log" };
+  const title = page === "meals" ? locale === "kk" ? "Тағамдарды басқару" : locale === "ru" ? "Управление блюдами" : "Manage meals" : t(locale, pageTitle[page]);
+  return <><PageIntro eyebrow={t(locale, "ADMIN")} title={title} subtitle={page === "overview" ? t(locale, "Manage local demo content and review community posts.") : ""}/>
     {adminDataError && <p className="inline-message" role="status">{locale === "kk" ? "Әкімші деректерін Supabase-қа синхрондау сәтсіз. SQL миграциясын тексеріп, қайта жүктеңіз." : locale === "ru" ? "Не удалось синхронизировать данные администратора с Supabase. Проверьте SQL-миграцию и обновите страницу." : "Could not sync admin data to Supabase. Check the SQL migration and reload."}</p>}
+    {tab === "meals" && <AdminMealsPage locale={locale}/>}
     {page === "overview" && <><section className="admin-account-card"><span className="admin-shield"><AppIcon name="settings"/></span><div><b>{t(locale, isDemoAccount ? "Demo administrator" : "Supabase administrator")}</b><small>{email} · {t(locale, isDemoAccount ? "Local demo only — this is not protected by server authentication." : "Signed in through Supabase authentication.")}</small></div><span className="status-chip">{t(locale, "Administrator")}</span></section>
     <div className="admin-list-controls">{renderSearchControl(overviewSearch, setOverviewSearch, "search")}{renderFilterControl(overviewCategory, setOverviewCategory, [{ value: "all", label: adminLabel(locale, "allIndicators") }, { value: "people", label: adminLabel(locale, "peopleCategory") }, { value: "community", label: adminLabel(locale, "communityCategory") }, { value: "operations", label: adminLabel(locale, "operationsCategory") }, { value: "activity", label: adminLabel(locale, "activityCategory") }])}{renderSortControl("overview")}</div><div className="stats-grid admin-stats">{sortedOverviewMetrics.length ? sortedOverviewMetrics.map((item) => <article className="stat-card" key={item.id}><span><AppIcon name={item.icon}/>{" "}{item.label}</span><b>{item.value}</b><small>{item.footnote}</small></article>) : <div className="empty-state"><b>{adminLabel(locale, "noMatches")}</b></div>}</div></>}
 

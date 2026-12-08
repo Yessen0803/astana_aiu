@@ -13,5 +13,5 @@ export async function GET() {
   return Response.json({
     meals: (mealResult.data || []).map((item) => ({ id: item.id, slot: item.meal_slot, name: item.name, names: item.localized_names, icon: item.icon, kcalPerServing: item.calories_per_serving, ingredients: item.ingredients })),
     activities: (activityResult.data || []).map((item) => ({ id: item.id, name: item.name, icon: item.icon, minutes: item.duration_minutes, type: item.category })),
-  }, { headers: { "Cache-Control": "public, max-age=60, stale-while-revalidate=300" } });
+  }, { headers: { "Cache-Control": "no-store" } });
 }

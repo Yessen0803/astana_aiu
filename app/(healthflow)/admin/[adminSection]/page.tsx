@@ -7,6 +7,7 @@ const adminSections: Exclude<AdminPageId, "overview">[] = [
   "posts",
   "support",
   "users",
+  "meals",
   "roles",
   "announcements",
   "settings",
