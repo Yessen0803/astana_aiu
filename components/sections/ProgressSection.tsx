@@ -6,14 +6,18 @@ import { PageIntro } from "@/components/sections/PageIntro";
 import { read, todayKey, sleepMinutes, formatSleepDuration } from "@/lib/healthflow-app";
 import { formatDate, formatWeekday, localDayKey, t, type HealthView, type Locale } from "@/lib/healthflow";
 
-export function ProgressView({ locale, stats, focusDate, onNavigate, recipes }: { locale: Locale; stats: { activities: number; streak: number; steps: number; meals: number; visits: number; points: number; activeDays: number; week: number }; focusDate: string; onNavigate: (view: HealthView) => void; recipes: Recipe[] }) {
+export function ProgressView({ locale, stats, focusDate, onNavigate, recipes, monthlyData }: { locale: Locale; stats: { activities: number; streak: number; steps: number; meals: number; visits: number; points: number; activeDays: number; week: number }; focusDate: string; onNavigate: (view: HealthView) => void; recipes: Recipe[]; monthlyData?: { month: string; logs: Record<string, DayData>; mealPlans: Array<{ date: string; slot: string; recipeId: string; servings: number }> } }) {
   const [range, setRange] = useState<"week" | "month">("week");
   const selected = new Date(focusDate + "T12:00:00");
   const days = Array.from({ length: range === "week" ? 7 : new Date(selected.getFullYear(), selected.getMonth() + 1, 0).getDate() }, (_, index) => {
     const date = range === "week" ? new Date(selected.getFullYear(), selected.getMonth(), selected.getDate() - 6 + index) : new Date(selected.getFullYear(), selected.getMonth(), index + 1);
-    const key = localDayKey(date), data = read<DayData | null>("hf:day:" + key, null);
+    const key = localDayKey(date), data = monthlyData ? monthlyData.logs[key] || null : read<DayData | null>("hf:day:" + key, null);
     let meals = 0, kcal = 0;
-    try { const plans = JSON.parse(localStorage.getItem("as-menu:plan:" + key.slice(0, 7)) || "{}"); const plan = plans[String(date.getDate())] || {}; for (const slot of ["breakfast", "lunch", "dinner"] as const) { const entry = plan[slot]; const recipe = recipes.find((item) => item.id === entry?.recipeId); if (recipe) { meals++; kcal += recipe.kcalPerServing * (entry.servings || 1); } } } catch {}
+    if (monthlyData) {
+      for (const entry of monthlyData.mealPlans.filter((item) => item.date === key)) { const recipe = recipes.find((item) => item.id === entry.recipeId); if (recipe) { meals++; kcal += recipe.kcalPerServing * entry.servings; } }
+    } else {
+      try { const plans = JSON.parse(localStorage.getItem("as-menu:plan:" + key.slice(0, 7)) || "{}"); const plan = plans[String(date.getDate())] || {}; for (const slot of ["breakfast", "lunch", "dinner"] as const) { const entry = plan[slot]; const recipe = recipes.find((item) => item.id === entry?.recipeId); if (recipe) { meals++; kcal += recipe.kcalPerServing * (entry.servings || 1); } } } catch {}
+    }
     return { key, label: formatWeekday(date, locale), steps: data?.steps || 0, water: data?.water || 0, sleep: data?.sleepLogged ? sleepMinutes(data.sleepStart, data.sleepEnd) : 0, meals, kcal };
   });
   const maxSteps = Math.max(1, ...days.map((item) => item.steps));

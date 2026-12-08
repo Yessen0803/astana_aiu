@@ -23,6 +23,7 @@ export async function GET() {
   return Response.json({ settings: settingsResult.data?.settings || null, audit: (auditResult.data || []).map((row) => ({ id: row.id, action: row.action, actor: row.actor_name, details: row.details, createdAt: row.created_at })) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
+
 export async function PUT(request: Request) {
   const access = await admin();
   if ("response" in access) return access.response;

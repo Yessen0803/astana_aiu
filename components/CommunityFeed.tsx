@@ -54,12 +54,7 @@ export default function CommunityFeed({ locale, author }: { locale: Locale; auth
       if (cancelled) return;
       setCurrentUserId(result.userId || ""); setDatabaseConnected(true);
       const remote = Array.isArray(result.posts) ? result.posts : [];
-      let saved: Post[] = [];
-      try { saved = JSON.parse(localStorage.getItem(storageKey) || "[]") as Post[]; } catch { /* Ignore a malformed local cache. */ }
-      const remoteIds = new Set(remote.map((post) => post.id));
-      const localMine = saved.filter((post) => post.author === author && !remoteIds.has(post.id));
-      const ids = new Set([...remoteIds, ...localMine.map((post) => post.id)]);
-      setPosts([...remote, ...localMine, ...seedPosts.filter((post) => !ids.has(post.id))]);
+      setPosts(remote);
     }).catch(() => {
       if (cancelled) return;
       try {
@@ -89,7 +84,8 @@ export default function CommunityFeed({ locale, author }: { locale: Locale; auth
         const response = await fetch("/api/community", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "post", caption: newPost.caption, image }) });
         if (!response.ok) throw new Error(t(locale, "Could not save the photo."));
         const result = await response.json() as { post?: Post };
-        if (result.post) newPost = { ...newPost, ...result.post, author, authorId: currentUserId };
+        if (!result.post) throw new Error(t(locale, "Could not confirm that the photo was saved."));
+        newPost = { ...newPost, ...result.post, author, authorId: currentUserId };
       }
       const next = [newPost, ...posts].slice(0, 12 + seedPosts.length);
       if (commit(next)) { setCaption(""); setPhoto(null); const input = document.getElementById("community-photo") as HTMLInputElement | null; if (input) input.value = ""; setMessage(t(locale, "Photo published.")); setTab("mine"); }

@@ -5,7 +5,8 @@ async function admin() {
   if (!supabase) return { response: Response.json({ error: "Database connection is not configured." }, { status: 503 }) } as const;
   const { data: { user }, error } = await supabase.auth.getUser();
   if (error || !user) return { response: Response.json({ error: "Sign in required." }, { status: 401 }) } as const;
-  const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
+  const { data: profile, error: profileError } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
+  if (profileError) return { response: Response.json({ error: "Could not verify administrator access." }, { status: 500 }) } as const;
   if (profile?.role !== "admin") return { response: Response.json({ error: "Administrator access required." }, { status: 403 }) } as const;
   return { supabase } as const;
 }
@@ -26,7 +27,9 @@ export async function GET() {
   const postMap = new Map((postsResult.data || []).map((post) => [post.id, post]));
   const nameMap = new Map((reportersResult.data || []).map((profile) => [profile.id, profile.display_name]));
   const authorIds = [...new Set([...postMap.values()].map((post) => post.author_id))];
-  const { data: authors } = authorIds.length ? await access.supabase.from("profiles").select("id,display_name").in("id", authorIds) : { data: [] as { id: string; display_name: string }[] };
+  const authorsResult = authorIds.length ? await access.supabase.from("profiles").select("id,display_name").in("id", authorIds) : { data: [] as { id: string; display_name: string }[], error: null };
+  if (authorsResult.error) return Response.json({ error: "Could not load post author details." }, { status: 500 });
+  const authors = authorsResult.data;
   const authorMap = new Map((authors || []).map((profile) => [profile.id, profile.display_name]));
   return Response.json({ reports: (reports || []).map((item) => { const post = postMap.get(item.post_id); return { id: item.id, postId: item.post_id, postAuthor: post ? authorMap.get(post.author_id) || "HealthFlow member" : "Deleted post", reporter: nameMap.get(item.reporter_id) || "HealthFlow member", reason: reasonLabels[item.reason] || item.reason, details: item.details, createdAt: item.created_at, caption: post?.caption || "" }; }) }, { headers: { "Cache-Control": "private, no-store" } });
 }

@@ -29,6 +29,7 @@ import SupportBot from "@/components/SupportBot";
 import WellnessPreferences from "@/components/WellnessPreferences";
 import { formatDate, formatWeekday, localDayKey, localizeStoredText, t, type HealthView, type Locale, type Theme } from "@/lib/healthflow";
 import { createSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { patchUserSettings, type UserSettings } from "@/lib/user-settings";
 
 const views: { id: HealthView; icon: string; label: string }[] = [
   { id: "today", icon: "home", label: "Today" }, { id: "planning", icon: "calendar", label: "Planning" }, { id: "nutrition", icon: "bowl", label: "Nutrition" },
@@ -81,7 +82,9 @@ export default function HealthFlowApp() {
   const [backendUserId, setBackendUserId] = useState("");
   const [mealCatalog, setMealCatalog] = useState<Recipe[]>([]);
   const [activityCatalog, setActivityCatalog] = useState<ActivityCatalogItem[]>([]);
+  const [restaurantCatalog, setRestaurantCatalog] = useState<typeof restaurants>([]);
   const [catalogStatus, setCatalogStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [monthlyHealthData, setMonthlyHealthData] = useState<{ month: string; logs: Record<string, DayData>; mealPlans: Array<{ date: string; slot: string; recipeId: string; servings: number }> } | null>(null);
   const persistMealPlanToBackend = useCallback((plan: { date: string; slot: "breakfast" | "lunch" | "dinner"; meal?: { recipeId: string; servings: number } }) => {
     if (!backendUserId) return;
     const request = plan.meal
@@ -101,12 +104,14 @@ export default function HealthFlowApp() {
   const [selectedFriend, setSelectedFriend] = useState<Friend | null>(null);
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [booking, setBooking] = useState<{ id: string; date: string; time: string; guests: number } | null>(null);
+  const [bookingSaving, setBookingSaving] = useState(false);
   const [toast, setToast] = useState("");
   const [notifications, setNotifications] = useState<HealthNotification[]>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [selectedNotification, setSelectedNotification] = useState<HealthNotification | null>(null);
   const [supportThreads, setSupportThreads] = useState<SupportThread[]>([]);
   const [supportDraft, setSupportDraft] = useState("");
+  const [supportSending, setSupportSending] = useState(false);
   const [adminSettings, setAdminSettings] = useState({ stepGoal: 8000, waterGoal: 2000, communityEnabled: true });
   const [ready, setReady] = useState(false);
 
@@ -139,10 +144,11 @@ export default function HealthFlowApp() {
     let cancelled = false;
     const loadCatalog = () => { void fetch("/api/catalog", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error("Catalogs are unavailable");
-      const result = await response.json() as { meals?: Recipe[]; activities?: ActivityCatalogItem[] };
+      const result = await response.json() as { meals?: Recipe[]; activities?: ActivityCatalogItem[]; restaurants?: typeof restaurants };
       if (cancelled) return;
       setMealCatalog(Array.isArray(result.meals) ? result.meals : []);
       setActivityCatalog(Array.isArray(result.activities) ? result.activities : []);
+      if (Array.isArray(result.restaurants)) setRestaurantCatalog(result.restaurants);
       setCatalogStatus("ready");
     }).catch(() => { if (!cancelled) setCatalogStatus("error"); }); };
     loadCatalog();
@@ -187,6 +193,58 @@ export default function HealthFlowApp() {
     setSelectedFriend(null);
   }, [pathname, ready]);
   useEffect(() => {
+    if (!backendUserId) return;
+    let cancelled = false;
+    async function loadSettings() {
+      try {
+        const response = await fetch("/api/user-settings", { cache: "no-store" });
+        if (!response.ok) throw new Error("Could not load account settings from Supabase.");
+        const result = await response.json() as { settings?: UserSettings };
+        if (cancelled) return;
+        const remote = result.settings || {};
+        const migration: UserSettings = {};
+        if (remote.locale === "kk" || remote.locale === "ru" || remote.locale === "en") { setLocale(remote.locale); save("hf:locale", remote.locale); }
+        else { const legacy = read<Locale>("hf:locale", "kk"); if (["kk", "ru", "en"].includes(legacy)) migration.locale = legacy; }
+        if (remote.theme === "light" || remote.theme === "dark") { setTheme(remote.theme); save("hf:theme", remote.theme); }
+        else { const legacy = read<Theme>("hf:theme", "light"); if (legacy === "light" || legacy === "dark") migration.theme = legacy; }
+        if (remote.habits) { save("hf:habits", remote.habits); setHabits(remote.habits as Habit[]); }
+        else { const legacy = read<Habit[]>("hf:habits", defaultHabits); if (legacy.length !== defaultHabits.length || JSON.stringify(legacy) !== JSON.stringify(defaultHabits)) migration.habits = legacy; }
+        if (remote.wellness) {
+          save("hf:wellness-settings", remote.wellness);
+          window.dispatchEvent(new Event("hf:wellness-preferences-change"));
+        }
+        else { try { const legacy = localStorage.getItem("hf:wellness-settings"); if (legacy) migration.wellness = JSON.parse(legacy); } catch {} }
+        if (typeof remote.calorieGoal === "number") save("as-menu:kcal-target", remote.calorieGoal);
+        else { const legacy = Number(localStorage.getItem("as-menu:kcal-target")); if (Number.isInteger(legacy) && legacy >= 500 && legacy <= 6000) migration.calorieGoal = legacy; }
+        if (remote.mapCity) save("hf:city", remote.mapCity);
+        else { const legacy = read<string>("hf:city", "astana"); if (legacy !== "astana") migration.mapCity = legacy; }
+        for (const [key, localKey] of [["mapVisited", "hf:visited"], ["mapFavorites", "hf:favorites"]] as const) {
+          const value = remote[key];
+          if (value) save(localKey, value);
+          else { const legacy = read<string[]>(localKey, []); if (legacy.length) migration[key] = legacy; }
+        }
+        if (remote.checkedGroceries) {
+          for (const [month, ids] of Object.entries(remote.checkedGroceries)) save(`as-menu:checked:${month}`, ids);
+        } else {
+          const checkedGroceries: Record<string, string[]> = {};
+          for (let index = 0; index < localStorage.length; index++) { const key = localStorage.key(index); if (key?.startsWith("as-menu:checked:")) { const month = key.slice("as-menu:checked:".length); try { checkedGroceries[month] = JSON.parse(localStorage.getItem(key) || "[]"); } catch {} } }
+          if (Object.keys(checkedGroceries).length) migration.checkedGroceries = checkedGroceries;
+        }
+        window.dispatchEvent(new Event("hf:user-settings-loaded"));
+        if (Object.keys(migration).length) await patchUserSettings(migration);
+      } catch {
+        if (!cancelled) window.dispatchEvent(new Event("hf:cloud-sync-failed"));
+      }
+    }
+    void loadSettings();
+    return () => { cancelled = true; };
+  }, [backendUserId]);
+  useEffect(() => {
+    const failed = () => setToast(locale === "kk" ? "Жеке баптаулар Supabase-та сақталмады. Қайта көріңіз." : locale === "ru" ? "Не удалось сохранить настройки в Supabase. Повторите попытку." : "Could not save settings to Supabase. Try again.");
+    window.addEventListener("hf:cloud-sync-failed", failed);
+    return () => window.removeEventListener("hf:cloud-sync-failed", failed);
+  }, [locale]);
+  useEffect(() => {
     if (!ready || !authorized) return;
     const onAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/");
     if (isAdmin && !onAdminRoute) {
@@ -205,15 +263,63 @@ export default function HealthFlowApp() {
       try {
         const response = await fetch(`/api/daily-log?date=${encodeURIComponent(focusDate)}`, { cache: "no-store" });
         if (!response.ok) return;
-        const result = await response.json() as { log?: { steps: number; water_ml: number; sleep_start: string; sleep_end: string; mood: string; completed_habits: string[]; planned_activities: string[]; completed_activities: string[]; care_done: string[]; note: string } | null };
+        const result = await response.json() as { log?: { steps: number; water_ml: number; sleep_start: string; sleep_end: string; sleep_logged: boolean; mood: string; completed_habits: string[]; planned_activities: string[]; completed_activities: string[]; care_done: string[]; note: string } | null };
         if (cancelled || !result.log) return;
-        const remoteDay: DayData = { ...emptyDay(), steps: result.log.steps, water: result.log.water_ml, sleepStart: result.log.sleep_start, sleepEnd: result.log.sleep_end, mood: result.log.mood, completedHabits: result.log.completed_habits || [], planned: result.log.planned_activities || [], done: result.log.completed_activities || [], careDone: result.log.care_done || [], note: result.log.note || "" };
+        const remoteDay: DayData = { ...emptyDay(), steps: result.log.steps, water: result.log.water_ml, sleepStart: result.log.sleep_start, sleepEnd: result.log.sleep_end, sleepLogged: result.log.sleep_logged, mood: result.log.mood, completedHabits: result.log.completed_habits || [], planned: result.log.planned_activities || [], done: result.log.completed_activities || [], careDone: result.log.care_done || [], note: result.log.note || "" };
         setDay(remoteDay); setStepInput(String(remoteDay.steps || 6000)); save(`hf:day:${focusDate}`, remoteDay);
       } catch { /* Keep the device copy available when offline. */ }
     }
     void loadRemoteDailyLog();
     return () => { cancelled = true; };
   }, [focusDate, ready, authorized]);
+  useEffect(() => {
+    if (!ready || !authorized || !backendUserId || !isSupabaseConfigured()) { setMonthlyHealthData(null); return; }
+    let cancelled = false;
+    const month = focusDate.slice(0, 7);
+    setMonthlyHealthData((current) => current?.month === month ? current : { month, logs: {}, mealPlans: [] });
+    void (async () => {
+      try {
+        const [logsResponse, plansResponse] = await Promise.all([
+          fetch(`/api/daily-log?month=${encodeURIComponent(month)}`, { cache: "no-store" }),
+          fetch(`/api/meal-plan?month=${encodeURIComponent(month)}`, { cache: "no-store" }),
+        ]);
+        if (!logsResponse.ok || !plansResponse.ok) throw new Error("Monthly health data is unavailable");
+        const [logsResult, plansResult] = await Promise.all([
+          logsResponse.json() as Promise<{ logs?: Array<{ log_date: string; steps: number; water_ml: number; sleep_start: string; sleep_end: string; sleep_logged: boolean; mood: string; completed_habits: string[]; planned_activities: string[]; completed_activities: string[]; care_done: string[]; note: string }> }>,
+          plansResponse.json() as Promise<{ meals?: Array<{ plan_date: string; meal_slot: string; recipe_id: string; servings: number }> }>,
+        ]);
+        const logs: Record<string, DayData> = {};
+        for (const item of logsResult.logs || []) logs[item.log_date] = {
+          ...emptyDay(), steps: item.steps, water: item.water_ml, sleepStart: item.sleep_start, sleepEnd: item.sleep_end,
+          sleepLogged: item.sleep_logged, mood: item.mood, completedHabits: item.completed_habits || [],
+          planned: item.planned_activities || [], done: item.completed_activities || [], careDone: item.care_done || [], note: item.note || "",
+        };
+        // Copy meaningful device-only daily logs for this month into the signed-in user's account.
+        const remoteDates = new Set(Object.keys(logs));
+        const localDates: string[] = [];
+        const prefix = `hf:day:${month}-`;
+        for (let index = 0; index < localStorage.length; index++) {
+          const key = localStorage.key(index);
+          if (!key?.startsWith(prefix)) continue;
+          const date = key.slice("hf:day:".length);
+          if (remoteDates.has(date)) continue;
+          try {
+            const value = JSON.parse(localStorage.getItem(key) || "null") as DayData | null;
+            if (value && (value.steps || value.water || value.sleepLogged || value.mood || value.completedHabits?.length || value.planned?.length || value.done?.length || value.careDone?.length || value.note)) localDates.push(date);
+          } catch { /* Ignore an invalid local cache entry. */ }
+        }
+        const synced = await Promise.all(localDates.map(async (date) => {
+          const value = read<DayData>(`hf:day:${date}`, emptyDay());
+          const response = await fetch("/api/daily-log", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ log_date: date, steps: value.steps, water_ml: value.water, sleep_start: value.sleepStart, sleep_end: value.sleepEnd, sleep_logged: value.sleepLogged, mood: value.mood, completed_habits: value.completedHabits, planned_activities: value.planned, completed_activities: value.done, care_done: value.careDone, note: value.note }) });
+          return response.ok ? { date, value } : null;
+        }));
+        for (const item of synced) if (item) logs[item.date] = item.value;
+        const mealPlans = (plansResult.meals || []).map((item) => ({ date: item.plan_date, slot: item.meal_slot, recipeId: item.recipe_id, servings: item.servings }));
+        if (!cancelled) setMonthlyHealthData({ month, logs, mealPlans });
+      } catch { if (!cancelled) setMonthlyHealthData(null); }
+    })();
+    return () => { cancelled = true; };
+  }, [ready, authorized, backendUserId, focusDate]);
   useEffect(() => {
     if (!ready || !authorized || !backendUserId) return;
     let cancelled = false;
@@ -266,7 +372,7 @@ export default function HealthFlowApp() {
       const local = read<Reservation[]>("hf:reservations", []);
       let syncFailed = false;
       for (const item of local.filter((reservation) => reservation.id.startsWith("res-")).slice(0, 100)) {
-        const place = restaurants.find((candidate) => candidate.name === item.place);
+        const place = restaurantCatalog.find((candidate) => candidate.name === item.place);
         try {
           const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: item.id, place_id: item.placeId || place?.id || `local-${item.id.slice(4)}`, place_name: item.place, reservation_date: item.date, reservation_time: item.time, guest_count: item.guests, description: item.description || "" }) });
           if (!response.ok) { syncFailed = true; continue; }
@@ -288,7 +394,7 @@ export default function HealthFlowApp() {
       } catch { /* Keep local reservations available offline. */ }
     })();
     return () => { cancelled = true; };
-  }, [ready, authorized, backendUserId, isAdmin]);
+  }, [ready, authorized, backendUserId, isAdmin, restaurantCatalog]);
   useEffect(() => {
     if (!ready || !authorized || !backendUserId || !isSupabaseConfigured()) return;
     let cancelled = false;
@@ -413,47 +519,60 @@ export default function HealthFlowApp() {
     if (backendUserId) void fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: item.id, title, body: message, icon }) }).then(async (response) => { if (!response.ok) throw new Error("Notification sync failed"); const result = await response.json() as { notification?: HealthNotification }; if (!result.notification) return; setNotifications((current) => { const updated = current.map((row) => row.id === item.id ? result.notification! : row); save("hf:notifications", updated); return updated; }); }).catch(() => setToast(t(locale, "Notification saved on this device; server sync failed.")));
     setToast(`${title} · ${message}`);
   }
-  async function sendAdminAnnouncement(title: string, message: string): Promise<boolean> {
+  async function sendAdminAnnouncement(title: string, message: string): Promise<number | null> {
     const item: HealthNotification = { id: `announcement-${Date.now()}`, title, message, icon: "notifications", createdAt: new Date().toISOString(), read: false };
-    if (backendUserId && isAdmin) {
-      try {
-        const response = await fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ broadcast: true, client_id: item.id, title, body: message, icon: item.icon }) });
-        if (!response.ok) throw new Error("Announcement sync failed");
-      } catch { setToast(t(locale, "Announcement could not be sent to all accounts.")); return false; }
+    if (!backendUserId || !isAdmin) { setToast(locale === "kk" ? "Жіберу үшін Supabase әкімші аккаунтымен кіріңіз." : locale === "ru" ? "Войдите как администратор Supabase, чтобы отправить сообщение." : "Sign in as a Supabase administrator to send this message."); return null; }
+    try {
+      const response = await fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ broadcast: true, client_id: item.id, title, body: message, icon: item.icon }) });
+      const result = await response.json() as { sent?: number; error?: string };
+      if (!response.ok) throw new Error(result.error || "Notification delivery failed.");
+      if (!Number.isInteger(result.sent) || (result.sent || 0) < 1) throw new Error("No registered recipients received this message.");
+      setToast(locale === "kk" ? `${result.sent} қолданушыға хабарлама жіберілді.` : locale === "ru" ? `Сообщение отправлено пользователям: ${result.sent}.` : `Message sent to ${result.sent} users.`);
+      return result.sent!;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Notification delivery failed.";
+      setToast(locale === "kk" ? `Хабарлама жіберілмеді: ${detail}` : locale === "ru" ? `Не удалось отправить сообщение: ${detail}` : `Message could not be sent: ${detail}`);
+      return null;
     }
-    setNotifications((current) => { const updated = [item, ...current].slice(0, 40); save("hf:notifications", updated); return updated; });
-    setToast(t(locale, "Announcement sent"));
-    return true;
   }
   const supportThreadId = backendUserId || (accountEmail ? accountEmail.toLocaleLowerCase() : "guest:local");
   const currentSupportThread = supportThreads.find((thread) => thread.id === supportThreadId) ?? { id: supportThreadId, name, email: accountEmail, messages: [] };
   async function sendSupportMessage(event: FormEvent) {
-    event.preventDefault(); const text = supportDraft.trim(); if (!text) return;
+    event.preventDefault(); const text = supportDraft.trim(); if (!text || supportSending) return;
+    setSupportSending(true);
+    try {
     const current = supportThreads.find((thread) => thread.id === supportThreadId) ?? { id: supportThreadId, name, email: accountEmail, messages: [] };
-    const message: SupportMessage = { id: `user-${Date.now()}`, sender: "user", text, createdAt: new Date().toISOString() };
-    const next = [...supportThreads.filter((thread) => thread.id !== supportThreadId), { ...current, name, email: accountEmail, messages: [...current.messages, message] }];
-    setSupportThreads(next); save("hf:support-inbox", next); setSupportDraft(""); setToast(t(locale,"Message sent to admin"));
     if (backendUserId) {
       try {
         const response = await fetch("/api/support/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: text }) });
-        if (!response.ok) throw new Error("Support sync failed");
-        const result = await response.json() as { message: { id: string; created_at: string } };
-        const synced = next.map((thread) => thread.id === supportThreadId ? { ...thread, messages: thread.messages.map((item) => item.id === message.id ? { ...item, id: result.message.id, createdAt: result.message.created_at } : item) } : thread);
-        setSupportThreads(synced); save("hf:support-inbox", synced);
-      } catch { setToast(t(locale, "Message is saved on this device; server sync failed.")); }
+        const result = await response.json() as { message?: { id: string; created_at: string }; error?: string };
+        if (!response.ok || !result.message) throw new Error(result.error || "Support message could not be saved.");
+        const message: SupportMessage = { id: result.message.id, sender: "user", text, createdAt: result.message.created_at };
+        const next = [...supportThreads.filter((thread) => thread.id !== supportThreadId), { ...current, name, email: accountEmail, messages: [...current.messages, message] }];
+        setSupportThreads(next); save("hf:support-inbox", next); setSupportDraft(""); setToast(t(locale,"Message sent to admin"));
+      } catch (error) { setToast(locale === "kk" ? `Хабарлама Supabase-та сақталмады: ${error instanceof Error ? error.message : "сервер қатесі"}` : locale === "ru" ? `Сообщение не сохранено в Supabase: ${error instanceof Error ? error.message : "ошибка сервера"}` : `Message was not saved to Supabase: ${error instanceof Error ? error.message : "server error"}`); }
+      return;
     }
+    const message: SupportMessage = { id: `user-${Date.now()}`, sender: "user", text, createdAt: new Date().toISOString() };
+    const next = [...supportThreads.filter((thread) => thread.id !== supportThreadId), { ...current, name, email: accountEmail, messages: [...current.messages, message] }];
+    setSupportThreads(next); save("hf:support-inbox", next); setSupportDraft(""); setToast(t(locale,"Message sent to admin"));
+    } finally { setSupportSending(false); }
   }
-  async function replyToSupport(threadId: string, text: string) {
-    const value = text.trim(); if (!value) return;
-    const current = supportThreads.find((thread) => thread.id === threadId); if (!current) return;
-    const next = supportThreads.map((thread) => thread.id === threadId ? { ...thread, messages: [...thread.messages, { id: `admin-${Date.now()}`, sender: "admin" as const, text: value, createdAt: new Date().toISOString() }] } : thread);
-    setSupportThreads(next); save("hf:support-inbox", next); setToast(t(locale,"Admin reply sent"));
+  async function replyToSupport(threadId: string, text: string): Promise<boolean> {
+    const value = text.trim(); if (!value) return false;
+    const current = supportThreads.find((thread) => thread.id === threadId); if (!current) return false;
     if (backendUserId && isAdmin && /^[0-9a-f-]{36}$/i.test(threadId)) {
       try {
         const response = await fetch("/api/support/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user_id: threadId, body: value }) });
-        if (!response.ok) throw new Error("Support sync failed");
-      } catch { setToast(t(locale, "Reply is saved on this device; server sync failed.")); }
+        const result = await response.json() as { message?: { id: string; created_at: string }; error?: string };
+        if (!response.ok || !result.message) throw new Error(result.error || "Support reply could not be saved.");
+        const next = supportThreads.map((thread) => thread.id === threadId ? { ...thread, messages: [...thread.messages, { id: result.message!.id, sender: "admin" as const, text: value, createdAt: result.message!.created_at }] } : thread);
+        setSupportThreads(next); save("hf:support-inbox", next); setToast(t(locale,"Admin reply sent")); return true;
+      } catch (error) { setToast(locale === "kk" ? `Жауап сақталмады: ${error instanceof Error ? error.message : "сервер қатесі"}` : locale === "ru" ? `Ответ не сохранён: ${error instanceof Error ? error.message : "ошибка сервера"}` : `Reply was not saved: ${error instanceof Error ? error.message : "server error"}`); return false; }
     }
+    if (backendUserId && !accountEmail.endsWith("@healthflow.local")) { setToast(locale === "kk" ? "Жауапты сақтау үшін Supabase қолдау чатын ашыңыз." : locale === "ru" ? "Откройте чат Supabase, чтобы сохранить ответ." : "Open the Supabase support conversation to save this reply."); return false; }
+    const next = supportThreads.map((thread) => thread.id === threadId ? { ...thread, messages: [...thread.messages, { id: `admin-${Date.now()}`, sender: "admin" as const, text: value, createdAt: new Date().toISOString() }] } : thread);
+    setSupportThreads(next); save("hf:support-inbox", next); setToast(t(locale,"Admin reply sent")); return true;
   }
 
   function changeView(next: HealthView) {
@@ -465,13 +584,13 @@ export default function HealthFlowApp() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   function persistDayToBackend(logDate: string, value: DayData) {
-    if (!isSupabaseConfigured()) return;
+    if (!backendUserId || !isSupabaseConfigured()) return;
     const supabase = createSupabaseBrowserClient();
     if (!supabase) return;
     void supabase.auth.getSession().then(({ data }) => {
       if (!data.session) return;
-      return fetch("/api/daily-log", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ log_date: logDate, steps: value.steps, water_ml: value.water, sleep_start: value.sleepStart, sleep_end: value.sleepEnd, mood: value.mood, completed_habits: value.completedHabits, planned_activities: value.planned, completed_activities: value.done, care_done: value.careDone, note: value.note }) });
-    }).catch(() => {});
+      return fetch("/api/daily-log", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ log_date: logDate, steps: value.steps, water_ml: value.water, sleep_start: value.sleepStart, sleep_end: value.sleepEnd, sleep_logged: value.sleepLogged === true, mood: value.mood, completed_habits: value.completedHabits, planned_activities: value.planned, completed_activities: value.done, care_done: value.careDone, note: value.note }) });
+    }).then((response) => { if (response && !response.ok) throw new Error("Daily log was not saved to Supabase."); }).catch(() => setToast(locale === "kk" ? "Күндік жазба Supabase-та сақталмады." : locale === "ru" ? "Дневная запись не сохранена в Supabase." : "Daily log was not saved to Supabase."));
   }
   function updateDay(patch: Partial<DayData>) { const next = { ...day, ...patch }; setDay(next); save(`hf:day:${focusDate}`, next); persistDayToBackend(focusDate, next); }
   function addActivity(activityName: string, minutes = 30) {
@@ -508,7 +627,7 @@ export default function HealthFlowApp() {
     updateDay({ done: [...day.done, activityName] }); addActivity(activityName, activityCatalog.find((item) => item.name === activityName)?.minutes || 30);
   }
   function toggleHabit(id: string) { const next = day.completedHabits.includes(id) ? day.completedHabits.filter((item) => item !== id) : [...day.completedHabits, id]; updateDay({ completedHabits: next }); }
-  function addHabit(event: FormEvent) { event.preventDefault(); const title = customHabit.trim(); if (!title) return; const next = [...habits, { id: `habit-${Date.now()}`, title, icon: "trophy" }]; setHabits(next); save("hf:habits", next); setCustomHabit(""); setToast("Әдет қосылды"); }
+  function addHabit(event: FormEvent) { event.preventDefault(); const title = customHabit.trim(); if (!title) return; const next = [...habits, { id: `habit-${Date.now()}`, title, icon: "trophy" }]; setHabits(next); save("hf:habits", next); setCustomHabit(""); setToast("Әдет қосылды"); if (backendUserId) void patchUserSettings({ habits: next }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed"))); }
   async function persistProfileToBackend(profile: { name: string; city: string; bio: string; instagram: string; tiktok: string; photo?: string; isPublic?: boolean }) {
     const supabase = createSupabaseBrowserClient();
     if (!supabase) return;
@@ -517,7 +636,13 @@ export default function HealthFlowApp() {
     const response = await fetch("/api/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display_name: profile.name, city: profile.city, bio: profile.bio, instagram: profile.instagram, tiktok: profile.tiktok, avatar_data: profile.photo, is_public: profile.isPublic }) });
     if (!response.ok) throw new Error("Profile sync failed");
   }
-  function saveProfile() { const ok = saveProfileData({ name, bio, photo: profilePhoto, instagram, tiktok, isPublic: profilePublic }); setToast(ok ? "Профиль сақталды" : "Сақтау орны толды"); if (ok && backendUserId) void persistProfileToBackend({ name, city, bio, instagram, tiktok, photo: profilePhoto, isPublic: profilePublic }).catch(() => setToast(t(locale, "Profile saved on this device; server sync failed."))); }
+  async function saveProfile() {
+    try {
+      if (backendUserId) await persistProfileToBackend({ name, city, bio, instagram, tiktok, photo: profilePhoto, isPublic: profilePublic });
+      const ok = saveProfileData({ name, bio, photo: profilePhoto, instagram, tiktok, isPublic: profilePublic });
+      setToast(ok ? "Профиль Supabase-та сақталды" : "Сақтау орны толды");
+    } catch { setToast(t(locale, "Profile could not be saved to Supabase. Try again.")); }
+  }
   async function saveSocialLinks() {
     const nextInstagram = normalizeSocialLink(instagram, "instagram.com");
     const nextTiktok = normalizeSocialLink(tiktok, "tiktok.com");
@@ -563,8 +688,8 @@ export default function HealthFlowApp() {
     router.replace("/");
   }
   function openRegistration() { setAuthorized(false); window.scrollTo({ top: 0, behavior: "smooth" }); }
-  function selectLocale(value: Locale) { setLocale(value); save("hf:locale", value); }
-  function selectTheme(value: Theme) { setTheme(value); save("hf:theme", value); }
+  function selectLocale(value: Locale) { setLocale(value); save("hf:locale", value); if (backendUserId) void patchUserSettings({ locale: value }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed"))); }
+  function selectTheme(value: Theme) { setTheme(value); save("hf:theme", value); if (backendUserId) void patchUserSettings({ theme: value }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed"))); }
   function exportData() {
     const data: Record<string, unknown> = {};
     for (let index = 0; index < localStorage.length; index++) { const key = localStorage.key(index); if (key?.startsWith("hf:") || key?.startsWith("as-menu:")) data[key] = localStorage.getItem(key); }
@@ -594,16 +719,39 @@ export default function HealthFlowApp() {
     return true;
   }
   async function removeFriend(id: string) { if (friendsConnected && /^[0-9a-f-]{36}$/i.test(id)) { try { const response = await fetch(`/api/friends?userId=${encodeURIComponent(id)}`, { method: "DELETE" }); if (!response.ok) throw new Error("Remove friend failed"); await refreshDatabaseFriends(); } catch { setToast(locale === "kk" ? "Досты өшіру мүмкін болмады" : locale === "ru" ? "Не удалось удалить друга" : "Could not remove friend"); return; } } else { const next = friends.filter((item) => item.id !== id); setFriends(next); save("hf:friends", next); } setSelectedFriend(null); }
-  async function reserve(event: FormEvent) { event.preventDefault(); if (!booking) return; const restaurant = restaurants.find((item) => item.id === booking.id); if (!restaurant) return; const entry: Reservation = { id: `res-${Date.now()}`, placeId: restaurant.id, place: restaurant.name, date: booking.date, time: booking.time, guests: booking.guests, status: "pending", description: restaurant.type }; const next = [entry, ...reservations]; setReservations(next); save("hf:reservations", next); setBooking(null); setToast(t(locale, "Reservation request received.")); if (backendUserId) { try { const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: entry.id, place_id: restaurant.id, place_name: restaurant.name, reservation_date: booking.date, reservation_time: booking.time, guest_count: booking.guests, description: restaurant.type }) }); if (!response.ok) throw new Error("Booking sync failed"); const result = await response.json() as { reservation?: Reservation }; if (result.reservation) { const saved = next.map((item) => item.id === entry.id ? result.reservation! : item); setReservations(saved); save("hf:reservations", saved); } } catch { setToast(t(locale, "Reservation saved on this device; server sync failed.")); } } }
-  async function cancelReservation(id: string) { const next = reservations.filter((item) => item.id !== id); setReservations(next); save("hf:reservations", next); if (backendUserId && /^[0-9a-f-]{36}$/i.test(id)) { try { const response = await fetch(`/api/reservations?id=${encodeURIComponent(id)}`, { method: "DELETE" }); if (!response.ok) throw new Error("Cancel failed"); } catch { setToast(t(locale, "Could not cancel booking. Refresh and try again.")); } } }
-  async function setReservationStatus(id: string, status: "accepted" | "rejected"): Promise<boolean> {
+  async function reserve(event: FormEvent) {
+    event.preventDefault(); if (!booking || bookingSaving) return;
+    const restaurant = restaurantCatalog.find((item) => item.id === booking.id); if (!restaurant) return;
+    setBookingSaving(true);
+    try {
+      if (backendUserId) {
+        const clientId = `res-${crypto.randomUUID()}`;
+        const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: clientId, place_id: restaurant.id, place_name: restaurant.name, reservation_date: booking.date, reservation_time: booking.time, guest_count: booking.guests, description: restaurant.type }) });
+        const result = await response.json() as { reservation?: Reservation; error?: string };
+        if (!response.ok || !result.reservation) throw new Error(result.error || "Could not save the booking to Supabase.");
+        const next = [result.reservation, ...reservations]; setReservations(next); save("hf:reservations", next); setBooking(null); setToast(t(locale, "Reservation request received.")); return;
+      }
+      const entry: Reservation = { id: `res-${Date.now()}`, placeId: restaurant.id, place: restaurant.name, date: booking.date, time: booking.time, guests: booking.guests, status: "pending", description: restaurant.type };
+      const next = [entry, ...reservations]; setReservations(next); save("hf:reservations", next); setBooking(null); setToast(t(locale, "Reservation request received."));
+    } catch (error) { setToast(locale === "kk" ? `Бронь Supabase-та сақталмады: ${error instanceof Error ? error.message : "сервер қатесі"}` : locale === "ru" ? `Бронь не сохранена в Supabase: ${error instanceof Error ? error.message : "ошибка сервера"}` : `Booking was not saved to Supabase: ${error instanceof Error ? error.message : "server error"}`); }
+    finally { setBookingSaving(false); }
+  }
+  async function cancelReservation(id: string) {
     if (backendUserId && /^[0-9a-f-]{36}$/i.test(id)) {
+      try { const response = await fetch(`/api/reservations?id=${encodeURIComponent(id)}`, { method: "DELETE" }); if (!response.ok) throw new Error("Cancel failed"); }
+      catch { setToast(t(locale, "Could not cancel booking. Refresh and try again.")); return; }
+    } else if (backendUserId) { setToast(locale === "kk" ? "Бұл бронь Supabase-та жоқ." : locale === "ru" ? "Этой брони нет в Supabase." : "This booking is not in Supabase."); return; }
+    const next = reservations.filter((item) => item.id !== id); setReservations(next); save("hf:reservations", next);
+  }
+  async function setReservationStatus(id: string, status: "accepted" | "rejected"): Promise<boolean> {
+    if (backendUserId) {
+      if (!/^[0-9a-f-]{36}$/i.test(id)) { setToast(locale === "kk" ? "Бронь Supabase-та табылмады." : locale === "ru" ? "Бронь не найдена в Supabase." : "Booking was not found in Supabase."); return false; }
       try { const response = await fetch("/api/reservations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status }) }); if (!response.ok) throw new Error("Status update failed"); }
       catch { setToast(t(locale, "Booking status could not be saved.")); return false; }
     }
     const next = reservations.map((item) => item.id === id ? { ...item, status } : item); setReservations(next); save("hf:reservations", next); return true;
   }
-  function updateCity(value: string) { setCity(value); save("hf:city-name", value); const ids: Record<string,string> = { "Астана":"astana", "Алматы":"almaty", "Шымкент":"shymkent", "Қарағанды":"karaganda" }; const id = ids[value] || value; save("hf:city", id); }
+  function updateCity(value: string) { setCity(value); save("hf:city-name", value); const ids: Record<string,string> = { "Астана":"astana", "Алматы":"almaty", "Шымкент":"shymkent", "Қарағанды":"karaganda" }; const id = ids[value] || value; save("hf:city", id); if (backendUserId) void patchUserSettings({ mapCity: id }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed"))); if (backendUserId) void persistProfileToBackend({ name, city: value, bio, instagram, tiktok, photo: profilePhoto, isPublic: profilePublic }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed"))); }
 
   const weekActivity = useMemo(() => activities.filter((item) => { const date = new Date(`${item.date}T12:00:00`); const start = new Date(); start.setDate(start.getDate() - 6); start.setHours(0, 0, 0, 0); return date >= start; }), [activities]);
   const mealsCount = (() => { let count = 0; if (typeof window === "undefined") return count; try { for (let index = 0; index < localStorage.length; index++) { const key = localStorage.key(index); if (key?.startsWith("as-menu:plan:")) { const plan = JSON.parse(localStorage.getItem(key) || "{}"); count += Object.values(plan).reduce((sum: number, dayPlan: unknown) => { if (!dayPlan || typeof dayPlan !== "object") return sum; if ("recipeId" in dayPlan) return sum + 1; return sum + Object.values(dayPlan).filter(Boolean).length; }, 0); } } } catch {} return count; })();
@@ -642,13 +790,13 @@ export default function HealthFlowApp() {
       <div className="content-wrap">{view === "planning" && <PlanningView locale={locale} focusDate={focusDate} onDate={setFocusDate} day={day} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView} activityCatalog={activityCatalog}/>}</div>
       {view === "nutrition" && <div className="content-wrap nutrition-wrap"><PageIntro eyebrow={t(locale,"Nutrition")} title={t(locale,"Nutrition")} subtitle={t(locale,"Plan monthly meals, track calories and portions, and calculate groceries automatically.")}/><Board locale={locale} recipes={mealCatalog} onPlanChange={persistMealPlanToBackend} onMealPlanned={({name,slot,day,month})=>{const date=new Date(`${month}-${String(day).padStart(2,"0")}T12:00:00`);const message=t(locale,"Planned meal reminder").replace("{meal}",name).replace("{slot}",t(locale,slot)).replace("{date}",formatDate(date,locale));addReminder(t(locale,"Meal reminder"),message,"bowl");}}/></div>}
       <div className="content-wrap">{view === "movement" && <MovementView locale={locale} planned={day.planned} done={day.done} activities={activities} trainingData={activityTrainingData} activityContext={{ date: focusDate, steps: day.steps, sleepStart: day.sleepLogged ? day.sleepStart : "", sleepEnd: day.sleepLogged ? day.sleepEnd : "", mood: day.mood } satisfies ActivityContext} activitiesFromDatabase={activitiesFromDatabase} customWorkout={customWorkout} setCustomWorkout={setCustomWorkout} onPlan={planActivity} onDone={completeActivity} onNavigate={changeView} activityCatalog={activityCatalog} catalogStatus={catalogStatus}/>}</div>
-      <div className="content-wrap">{view === "care" && <CareView locale={locale} day={day} focusDate={focusDate} onDate={setFocusDate} onDay={updateDay}/>}</div>
-      {view === "progress" && <div className="content-wrap"><PageIntro eyebrow={t(locale,"Progress")} title={t(locale,"Progress")} subtitle={t(locale,"Small consistent steps are the beginning of big changes.")}/><ProgressView locale={locale} stats={stats} focusDate={focusDate} onNavigate={changeView} recipes={mealCatalog}/><AchievementGrid locale={locale} stats={stats}/></div>}
+      <div className="content-wrap">{view === "care" && <CareView locale={locale} day={day} focusDate={focusDate} onDate={setFocusDate} onDay={updateDay} monthlyLogs={monthlyHealthData?.month === focusDate.slice(0, 7) ? monthlyHealthData.logs : undefined}/>}</div>
+      {view === "progress" && <div className="content-wrap"><PageIntro eyebrow={t(locale,"Progress")} title={t(locale,"Progress")} subtitle={t(locale,"Small consistent steps are the beginning of big changes.")}/><ProgressView locale={locale} stats={stats} focusDate={focusDate} onNavigate={changeView} recipes={mealCatalog} monthlyData={monthlyHealthData?.month === focusDate.slice(0, 7) ? monthlyHealthData : undefined}/><AchievementGrid locale={locale} stats={stats}/></div>}
       {view === "notifications" && <div className="content-wrap"><NotificationsView locale={locale} notifications={notifications} onOpen={openNotification} onClear={clearReadNotifications}/></div>}
-      {view === "support" && <div className="content-wrap"><SupportPage locale={locale} name={name} email={accountEmail} thread={currentSupportThread} draft={supportDraft} setDraft={setSupportDraft} onSend={sendSupportMessage}/></div>}
+      {view === "support" && <div className="content-wrap"><SupportPage locale={locale} name={name} email={accountEmail} thread={currentSupportThread} draft={supportDraft} setDraft={setSupportDraft} onSend={sendSupportMessage} connected={Boolean(backendUserId)} sending={supportSending}/></div>}
       {view === "community" && <div className="content-wrap">{adminSettings.communityEnabled ? <><PageIntro eyebrow={t(locale,"Community")} title={t(locale,"Community")} subtitle={t(locale,"Share photos, support one another, and celebrate small wins.")}/><CommunityFeed locale={locale} author={name}/></> : <section className="panel"><h2>{t(locale,"Community")}</h2><p>{t(locale,"Community posting is disabled by an administrator.")}</p></section>}</div>}
       <div className="content-wrap">{view === "friends" && <FriendsView locale={locale} friends={friends} selected={selectedFriend} query={friendQuery} setQuery={setFriendQuery} onSelect={setSelectedFriend} onRemove={removeFriend} onSaveLinks={saveFriendSocialLinks} databaseConnected={friendsConnected} searchResults={friendSearchResults} onRequest={requestFriend} onAccept={acceptFriend}/>}</div>
-      <div className="content-wrap">{view === "restaurants" && <RestaurantView locale={locale} reservations={reservations} booking={booking} setBooking={setBooking} onReserve={reserve} onCancel={cancelReservation}/>}</div>
+      <div className="content-wrap">{view === "restaurants" && <RestaurantView locale={locale} restaurants={restaurantCatalog} reservations={reservations} booking={booking} setBooking={setBooking} onReserve={reserve} onCancel={cancelReservation} saving={bookingSaving}/>}</div>
       <div className="content-wrap">{view === "profile" && <ProfileView locale={locale} theme={theme} name={name} email={accountEmail} bio={bio} city={city} photo={profilePhoto} instagram={instagram} tiktok={tiktok} setInstagram={setInstagram} setTiktok={setTiktok} stats={stats} setName={setName} setBio={setBio} setCity={updateCity} onPhoto={chooseProfilePhoto} onSave={saveProfile} onSaveSocial={saveSocialLinks} onLocale={selectLocale} onTheme={selectTheme} onExport={exportData} onRegistration={openRegistration} onSignOut={signOut} onNavigate={changeView} isAdmin={isAdmin}/>}</div>
       <div className="content-wrap">{view === "admin" && isAdmin && <AdminView page={adminPage} locale={locale} email={accountEmail} name={name} threads={supportThreads} reservations={reservations} onReply={replyToSupport} onReservationStatus={setReservationStatus} onBroadcast={sendAdminAnnouncement} onExport={exportData} onSettingsSave={setAdminSettings}/>}</div></>}<SupportBot locale={locale} name={name}/>{toast && <div className="toast-message" role="status">✓ {toast}</div>}
     </main>

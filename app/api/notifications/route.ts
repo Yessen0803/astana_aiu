@@ -7,7 +7,8 @@ async function context() {
   if (!supabase) return { response: unavailable() } as const;
   const { data: { user }, error } = await supabase.auth.getUser();
   if (error || !user) return { response: Response.json({ error: "Sign in required." }, { status: 401 }) } as const;
-  const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
+  const { data: profile, error: profileError } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
+  if (profileError) return { response: Response.json({ error: "Could not verify account permissions." }, { status: 500 }) } as const;
   return { supabase, user, isAdmin: profile?.role === "admin" } as const;
 }
 function stableUuid(seed: string) {
@@ -35,18 +36,18 @@ export async function POST(request: Request) {
   const message = typeof body.body === "string" ? body.body.trim() : "";
   const icon = typeof body.icon === "string" && /^[a-z-]{1,40}$/i.test(body.icon) ? body.icon : "notifications";
   const clientId = typeof body.client_id === "string" ? body.client_id.trim() : "";
-  if (!title || title.length > 120 || message.length > 1000 || !clientId || clientId.length > 120) return Response.json({ error: "Notification details are invalid." }, { status: 400 });
+  if (!title || title.length > 120 || !message || message.length > 1000 || !clientId || clientId.length > 120) return Response.json({ error: "Notification details are invalid." }, { status: 400 });
 
   if (body.broadcast === true) {
     if (!access.isAdmin) return Response.json({ error: "Administrator access required." }, { status: 403 });
-    const { data: profiles, error: profilesError } = await access.supabase.from("profiles").select("id");
-    if (profilesError) return Response.json({ error: "Could not load recipients." }, { status: 500 });
-    const rows = (profiles || []).map(({ id }) => ({ id: stableUuid(`${id}:${clientId}`), user_id: id, title, body: message, icon }));
-    if (rows.length) {
-      const { error } = await access.supabase.from("notifications").upsert(rows, { onConflict: "id" });
-      if (error) return Response.json({ error: "Could not send notification." }, { status: 500 });
+    const { data: sent, error } = await access.supabase.rpc("admin_broadcast_notification", {
+      p_client_id: clientId, p_title: title, p_body: message, p_icon: icon,
+    });
+    if (error) {
+      const status = error.code === "42501" ? 403 : error.code === "PGRST202" ? 503 : 500;
+      return Response.json({ error: status === 503 ? "Apply the notification delivery migration first." : "Could not send notification to registered users." }, { status });
     }
-    return Response.json({ sent: rows.length }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return Response.json({ sent: Number(sent) || 0 }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   }
 
   const { data, error } = await access.supabase.from("notifications").upsert({ id: stableUuid(`${access.user.id}:${clientId}`), user_id: access.user.id, title, body: message, icon }, { onConflict: "id" }).select("id,title,body,icon,read_at,created_at").single();

@@ -1,6 +1,8 @@
 "use client";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { t, type Locale } from "@/lib/healthflow";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { patchUserSettings } from "@/lib/user-settings";
 
 type Message = { id: string; role: "user" | "bot"; text: string };
 
@@ -94,18 +96,30 @@ export default function SupportBot({ locale, name }: { locale: Locale; name: str
 
   useEffect(() => {
     let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      try { setMessages(JSON.parse(localStorage.getItem("hf:support") || "[]")); }
-      catch { setMessages([]); }
-    });
+    void (async () => {
+      const supabase = createSupabaseBrowserClient();
+      const { data } = supabase ? await supabase.auth.getSession() : { data: { session: null } };
+      if (data.session) {
+        try {
+          const response = await fetch("/api/user-settings", { cache: "no-store" });
+          if (!response.ok) throw new Error("Could not load the assistant conversation from Supabase.");
+          const result = await response.json() as { settings?: { assistantMessages?: Message[] } };
+          if (active) setMessages(Array.isArray(result.settings?.assistantMessages) ? result.settings.assistantMessages.slice(-30) : []);
+        } catch { if (active) window.dispatchEvent(new Event("hf:cloud-sync-failed")); }
+        return;
+      }
+      try { if (active) setMessages(JSON.parse(localStorage.getItem("hf:support") || "[]")); }
+      catch { if (active) setMessages([]); }
+    })();
     return () => { active = false; };
   }, []);
   useEffect(() => { messageBox.current?.scrollTo({ top: messageBox.current.scrollHeight, behavior: "smooth" }); }, [messages, open]);
 
   function persist(next: Message[]) {
     setMessages(next);
-    try { localStorage.setItem("hf:support", JSON.stringify(next)); } catch { /* Keep the conversation usable if storage is full. */ }
+    void patchUserSettings({ assistantMessages: next }).then((saved) => {
+      if (!saved) localStorage.setItem("hf:support", JSON.stringify(next));
+    }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed")));
   }
   function send(event: FormEvent) {
     event.preventDefault();
@@ -116,10 +130,8 @@ export default function SupportBot({ locale, name }: { locale: Locale; name: str
     persist(next);
     setDraft("");
     window.setTimeout(() => {
-      let current = next;
-      try { current = JSON.parse(localStorage.getItem("hf:support") || "[]"); } catch { /* Use in-memory messages. */ }
       const botMessage: Message = { id: `a-${Date.now()}`, role: "bot", text: answer(text, locale, name) };
-      persist([...current, botMessage].slice(-30));
+      persist([...next, botMessage].slice(-30));
     }, 180);
   }
 

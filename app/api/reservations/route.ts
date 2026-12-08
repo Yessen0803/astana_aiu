@@ -11,7 +11,8 @@ async function context() {
   if (!supabase) return { response: unavailable() } as const;
   const { data: { user }, error } = await supabase.auth.getUser();
   if (error || !user) return { response: Response.json({ error: "Sign in required." }, { status: 401 }) } as const;
-  const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
+  const { data: profile, error: profileError } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
+  if (profileError) return { response: Response.json({ error: "Could not verify account permissions." }, { status: 500 }) } as const;
   return { supabase, user, isAdmin: profile?.role === "admin" } as const;
 }
 

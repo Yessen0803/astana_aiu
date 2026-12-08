@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { t, type Locale } from "@/lib/healthflow";
 import AppIcon from "@/components/AppIcon";
+import { patchUserSettings } from "@/lib/user-settings";
 
 type Spot = { id: string; kind: string; name: string; area: string; description: string; icon: string; x: number; y: number };
 const data: Record<string, Spot[]> = {
@@ -45,11 +46,11 @@ const cityNames: Record<string,string> = { astana:"Астана", almaty:"Алм
 const categories = ["Gym","Yoga","Dance","Swimming","Pilates","Outdoor"];
 export default function ActivityMap({ locale, onPlan, onVisit, onCity }: { locale: Locale; onPlan: (name:string)=>void; onVisit: (id:string)=>void; onCity?: (city:string)=>void }) {
   const [city,setCity]=useState("astana"),[filter,setFilter]=useState("All"),[selected,setSelected]=useState<string|null>(null),[visited,setVisited]=useState<string[]>([]),[favorites,setFavorites]=useState<string[]>([]);
-  useEffect(()=>{try{setCity(localStorage.getItem("hf:city")||"astana");setVisited(JSON.parse(localStorage.getItem("hf:visited")||"[]"));setFavorites(JSON.parse(localStorage.getItem("hf:favorites")||"[]"));}catch{}},[]);
+  useEffect(()=>{const restore=()=>{try{setCity(localStorage.getItem("hf:city")||"astana");setVisited(JSON.parse(localStorage.getItem("hf:visited")||"[]"));setFavorites(JSON.parse(localStorage.getItem("hf:favorites")||"[]"));}catch{}};restore();window.addEventListener("hf:user-settings-loaded",restore);return()=>window.removeEventListener("hf:user-settings-loaded",restore);},[]);
   const spots=useMemo(()=>((data[city]||data.astana).filter(item=>filter==="All"||item.kind===filter)),[city,filter]);
-  function chooseCity(value:string){setCity(value);setSelected(null);try{localStorage.setItem("hf:city",value);}catch{}onCity?.(value);}
-  function visit(spot:Spot){const next=visited.includes(spot.id)?visited:[...visited,spot.id];setVisited(next);try{localStorage.setItem("hf:visited",JSON.stringify(next));}catch{}onVisit(spot.id);}
-  function favorite(id:string){const next=favorites.includes(id)?favorites.filter(x=>x!==id):[...favorites,id];setFavorites(next);try{localStorage.setItem("hf:favorites",JSON.stringify(next));}catch{}}
+  function chooseCity(value:string){setCity(value);setSelected(null);try{localStorage.setItem("hf:city",value);}catch{}void patchUserSettings({mapCity:value}).catch(()=>window.dispatchEvent(new Event("hf:cloud-sync-failed")));onCity?.(cityNames[value]||value);}
+  function visit(spot:Spot){const next=visited.includes(spot.id)?visited:[...visited,spot.id];setVisited(next);try{localStorage.setItem("hf:visited",JSON.stringify(next));}catch{}void patchUserSettings({mapVisited:next}).catch(()=>window.dispatchEvent(new Event("hf:cloud-sync-failed")));onVisit(spot.id);}
+  function favorite(id:string){const next=favorites.includes(id)?favorites.filter(x=>x!==id):[...favorites,id];setFavorites(next);try{localStorage.setItem("hf:favorites",JSON.stringify(next));}catch{}void patchUserSettings({mapFavorites:next}).catch(()=>window.dispatchEvent(new Event("hf:cloud-sync-failed")));}
   const active=spots.find(item=>item.id===selected);
   return <div className="map-panel">
     <div className="panel-heading"><div><span className="eyebrow">{t(locale,"ҚАЛАҢДАҒЫ БЕЛСЕНДІЛІК")}</span><h2>{t(locale,"City activity map")}</h2></div><label className="select-label">{t(locale,"Choose a city")}<select value={city} onChange={e=>chooseCity(e.target.value)}>{Object.entries(cityNames).map(([id,name])=><option key={id} value={id}>{t(locale,name)}</option>)}</select></label></div>

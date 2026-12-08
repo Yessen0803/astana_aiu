@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { patchUserSettings } from "@/lib/user-settings";
 
 export type ActivityLevel = "light" | "moderate" | "active";
 export type WellnessSettings = {
@@ -53,10 +54,11 @@ export function useWellnessPreferences() {
   return parseSnapshot(snapshot);
 }
 
-export function saveWellnessPreferences(settings: WellnessSettings) {
+export async function saveWellnessPreferences(settings: WellnessSettings) {
   try {
     localStorage.setItem(WELLNESS_STORAGE_KEY, JSON.stringify(settings));
     window.dispatchEvent(new Event("hf:wellness-preferences-change"));
-    return true;
+    const synced = await patchUserSettings({ wellness: settings });
+    return Boolean(synced);
   } catch { return false; }
 }

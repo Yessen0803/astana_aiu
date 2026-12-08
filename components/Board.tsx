@@ -9,6 +9,7 @@ import { mealSlots, type MealPlan, type MealSlot, type MonthPlan, type Recipe } 
 import { readChecked, readPlan, writeChecked, writePlan } from "@/lib/storage";
 import { t, type Locale } from "@/lib/healthflow";
 import { useWellnessPreferences } from "@/lib/wellness-preferences";
+import { patchUserSettings } from "@/lib/user-settings";
 
 const animalIngredients = ["тауық", "сиыр", "ет", "албырт", "лосось", "судак", "тунец", "балық", "күркетауық", "фарш", "индейка", "говядина", "курица", "рыба"];
 const dairyIngredients = ["сүт", "сүзбе", "йогурт", "айран", "кефир", "ірімшік", "сыр", "молоко", "творог", "milk", "yogurt"];
@@ -47,7 +48,7 @@ export default function Board({ locale, recipes, onMealPlanned, onPlanChange }: 
   const slotRecipeCount = recipes.filter((recipe) => recipe.slot).length;
   const hiddenRecipeCount = slotRecipeCount - availableRecipes.filter((recipe) => recipe.slot).length;
   const foodRuleLabels = [wellness.vegetarian ? (locale === "kk" ? "вегетариандық" : locale === "ru" ? "вегетарианское" : "vegetarian") : "", wellness.lactoseFree ? (locale === "kk" ? "лактозасыз" : locale === "ru" ? "без лактозы" : "lactose-free") : "", wellness.allergies.trim() ? (locale === "kk" ? "аллергия тізімі" : locale === "ru" ? "список аллергенов" : "allergy list") : ""].filter(Boolean).join(", ");
-  useEffect(() => { const now = new Date(); const current = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; setMonth(current); setDay(now.getDate()); setPlans(readPlan(current)); setChecked(readChecked(current)); const savedGoal = Number(localStorage.getItem("as-menu:kcal-target")); if (Number.isFinite(savedGoal) && savedGoal >= 500 && savedGoal <= 6000) setCalorieGoal(savedGoal); }, []);
+  useEffect(() => { const now = new Date(); const current = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; setMonth(current); setDay(now.getDate()); setPlans(readPlan(current)); setChecked(readChecked(current)); const restoreGoal = () => { const savedGoal = Number(localStorage.getItem("as-menu:kcal-target")); if (Number.isInteger(savedGoal) && savedGoal >= 500 && savedGoal <= 6000) setCalorieGoal(savedGoal); setChecked(readChecked(current)); }; restoreGoal(); window.addEventListener("hf:user-settings-loaded", restoreGoal); return () => window.removeEventListener("hf:user-settings-loaded", restoreGoal); }, []);
   useEffect(() => {
     if (!recipes.length) return;
     let cancelled = false;
@@ -154,7 +155,7 @@ export default function Board({ locale, recipes, onMealPlanned, onPlanChange }: 
   const selectedEatenCalories = mealSlots.reduce((total, slot) => { const plan = plans[String(day)]?.[slot.id]; if (!plan) return total; const logged = eatenMeals[`${month}-${String(day).padStart(2, "0")}:${slot.id}:${plan.recipeId}`]; return total + (logged?.calories || 0); }, 0);
   const selectedKcal = mealSlots.reduce((total, slot) => { const plan = plans[String(day)]?.[slot.id]; const recipe = recipes.find((item) => item.id === plan?.recipeId); return total + (recipe ? recipe.kcalPerServing * (plan?.servings || 1) : 0); }, 0);
   const plannedKcal = Object.values(plans).reduce((total, dayPlan) => total + mealSlots.reduce((dayTotal, slot) => { const plan = dayPlan[slot.id]; const recipe = recipes.find((item) => item.id === plan?.recipeId); return dayTotal + (recipe ? recipe.kcalPerServing * (plan?.servings || 1) : 0); }, 0), 0);
-  function changeCalorieGoal(value: number) { const clean = Math.max(500, Math.min(6000, Math.round(value || 0))); setCalorieGoal(clean); try { localStorage.setItem("as-menu:kcal-target", String(clean)); } catch {} }
+  function changeCalorieGoal(value: number) { const clean = Math.max(500, Math.min(6000, Math.round(value || 0))); setCalorieGoal(clean); try { localStorage.setItem("as-menu:kcal-target", String(clean)); } catch {} void patchUserSettings({ calorieGoal: clean }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed"))); }
   const checkedCount = groceries.filter((item) => checked.includes(item.id)).length;
   const plannedText = locale === "kk" ? `${plannedMeals} ас жоспарланған` : locale === "ru" ? `Запланировано приёмов пищи: ${plannedMeals}` : `${plannedMeals} meals planned`;
   const checkedText = locale === "kk" ? "алынды" : locale === "ru" ? "куплено" : "purchased";

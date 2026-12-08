@@ -1,4 +1,5 @@
 import type { DayPlan, MealPlan, MealSlot, MonthPlan } from "@/data/requests";
+import { patchUserSettings } from "@/lib/user-settings";
 const key = (month: string) => `as-menu:plan:${month}`;
 const groceryKey = (month: string) => `as-menu:checked:${month}`;
 
@@ -30,5 +31,16 @@ export function readChecked(month: string): string[] {
   try { return JSON.parse(localStorage.getItem(groceryKey(month)) || "[]"); } catch { return []; }
 }
 export function writeChecked(month: string, ids: string[]) {
-  try { localStorage.setItem(groceryKey(month), JSON.stringify(ids)); } catch { /* браузер жады қолжетімсіз болуы мүмкін */ }
+  try {
+    localStorage.setItem(groceryKey(month), JSON.stringify(ids));
+    const checkedGroceries: Record<string, string[]> = {};
+    for (let index = 0; index < localStorage.length; index++) {
+      const itemKey = localStorage.key(index);
+      if (itemKey?.startsWith("as-menu:checked:")) {
+        const savedMonth = itemKey.slice("as-menu:checked:".length);
+        try { checkedGroceries[savedMonth] = JSON.parse(localStorage.getItem(itemKey) || "[]"); } catch {}
+      }
+    }
+    void patchUserSettings({ checkedGroceries }).catch(() => window.dispatchEvent(new Event("hf:cloud-sync-failed")));
+  } catch { /* браузер жады қолжетімсіз болуы мүмкін */ }
 }
