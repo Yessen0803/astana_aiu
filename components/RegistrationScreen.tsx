@@ -127,8 +127,6 @@ export default function RegistrationScreen({ locale, theme, initialName, initial
         {authMessage && <p className="inline-message" role="status">{authMessage}</p>}
         {signInMode && backendEnabled && <button type="button" className="text-button guest-button" disabled={busy} onClick={() => void requestPasswordReset()}>{locale === "kk" ? "Құпиясөзді ұмыттыңыз ба?" : locale === "ru" ? "Забыли пароль?" : "Forgot password?"}</button>}
         {backendEnabled && <button type="button" className="text-button guest-button" onClick={() => { setSignInMode((value) => !value); setAuthMessage(""); }}>{t(locale, signInMode ? "Need an account?" : "Already have an account?")}</button>}
-        {signInMode && backendEnabled && <p className="auth-admin-note">{locale === "kk" ? "Әкімші аккаунтына да осы жерден email мен құпиясөз арқылы кіресің. Әкімші құқығы Supabase-тағы аккаунт рөлімен тексеріледі." : locale === "ru" ? "В аккаунт администратора тоже входят здесь по email и паролю. Права администратора проверяются по роли аккаунта в Supabase." : "Admins also sign in here with email and password. Admin access is verified from the account role in Supabase."}</p>}
-        <div className="registration-note"><span><AppIcon name="lock"/></span><p>{t(locale, backendEnabled ? "Supabase authentication and database are connected." : "Supabase is not configured. Local demo mode is active.")}</p></div>
         <button type="button" className="text-button guest-button" onClick={onContinueAsGuest}>{t(locale,"Continue as a guest")}</button>
       </section>
     </div>

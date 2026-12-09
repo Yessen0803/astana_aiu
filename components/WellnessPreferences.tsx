@@ -8,7 +8,7 @@ const copy = {
   kk: {
     eyebrow: "ЖЕКЕ БАПТАУ",
     title: "Мақсаттар мен қалаулар",
-    intro: "Өзіңе маңызды әдеттер мен тағам шектеулерін таңда. Баптаулар аккаунтыңда сақталады.",
+    intro: "Өзіңе маңызды әдеттер мен тағам шектеулерін таңда.",
     goals: "Негізгі мақсаттар",
     goalOptions: ["Көбірек қозғалу", "Теңгерімді тамақтану", "Ұйқы режимін реттеу", "Су ішуді бақылау", "Күтім әдетін қалыптастыру"],
     level: "Белсенділік деңгейі",
@@ -18,15 +18,15 @@ const copy = {
     lactoseFree: "Лактозасыз тағамдар",
     allergies: "Аллергия немесе шектейтін өнімдер",
     allergyPlaceholder: "Мысалы: жаңғақ, сүт, жұмыртқа",
-    save: "Supabase аккаунтында автоматты сақталады",
+    save: "",
     saved: "Қалауларың сақталды",
-    error: "Supabase-қа сақтау мүмкін болмады. Аккаунтқа кіріп, қайта көр.",
+    error: "Сақтау мүмкін болмады. Қайта көр.",
     private: "Бұл мәліметтер профильде жарияланбайды.",
   },
   ru: {
     eyebrow: "ПЕРСОНАЛЬНЫЕ НАСТРОЙКИ",
     title: "Цели и предпочтения",
-    intro: "Выбери важные привычки и пищевые ограничения. Настройки хранятся в твоём аккаунте.",
+    intro: "Выбери важные привычки и пищевые ограничения.",
     goals: "Основные цели",
     goalOptions: ["Больше двигаться", "Сбалансированно питаться", "Наладить режим сна", "Следить за водой", "Сформировать привычку ухода"],
     level: "Уровень активности",
@@ -36,15 +36,15 @@ const copy = {
     lactoseFree: "Без лактозы",
     allergies: "Аллергии или продукты-ограничения",
     allergyPlaceholder: "Например: орехи, молоко, яйца",
-    save: "Автоматически сохраняется в Supabase",
+    save: "",
     saved: "Предпочтения сохранены",
-    error: "Не удалось сохранить в Supabase. Войди в аккаунт и повтори попытку.",
+    error: "Не удалось сохранить. Попробуй ещё раз.",
     private: "Эти данные не публикуются в профиле.",
   },
   en: {
     eyebrow: "PERSONAL SETTINGS",
     title: "Goals and preferences",
-    intro: "Choose the habits and food restrictions that matter to you. Settings are saved to your account.",
+    intro: "Choose the habits and food restrictions that matter to you.",
     goals: "Main goals",
     goalOptions: ["Move more", "Eat balanced meals", "Improve sleep routine", "Track water intake", "Build a care routine"],
     level: "Activity level",
@@ -54,9 +54,9 @@ const copy = {
     lactoseFree: "Lactose-free meals",
     allergies: "Allergies or foods to avoid",
     allergyPlaceholder: "For example: nuts, milk, eggs",
-    save: "Automatically saved to Supabase",
+    save: "",
     saved: "Preferences saved",
-    error: "Could not save to Supabase. Sign in and try again.",
+    error: "Could not save. Please try again.",
     private: "These details are not shown on your profile.",
   },
 } as const;
@@ -119,7 +119,7 @@ export default function WellnessPreferences({ locale }: { locale: Locale }) {
         </label>
         <div className="wellness-preferences-footer">
           <small>{labels.private}</small>
-          <span className="wellness-autosave">{labels.save}</span>
+          {labels.save && <span className="wellness-autosave">{labels.save}</span>}
         </div>
         <p className={status === labels.error ? "wellness-save-status error" : "wellness-save-status"} role="status" aria-live="polite">{status}</p>
       </div>
